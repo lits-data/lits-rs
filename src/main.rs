@@ -21,9 +21,8 @@ fn main() {
         db.insert(timestamp, value);
         data_points += 1;
     }
-    db.finish();
 
-    fs::write(output_path, db.get_data()).unwrap();
+    db.to_file(output_path).unwrap();
 
     println!("Encoded {} data points.", data_points);
 

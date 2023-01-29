@@ -10,6 +10,7 @@
 /// Decoding: v[k] = e[k] + v[k-1] + (v[k-1] - v[k-2]) = e[k] + 2*v[k-1] - v[k-2]
 ///
 use bytes::{BufMut, BytesMut};
+use std::fs;
 use zende::Zigzag;
 
 pub struct LitsTime {
@@ -77,7 +78,7 @@ impl<'a> IntoIterator for &'a LitsDatabase {
         LitsDatabaseIter {
             data: &self,
             decoder: LitsDatabaseDecoder {
-                pos_next: 7, // skip header
+                pos_next: 3, // skip header
                 prev_ts: [0, 0],
                 prev_val: [0, 0],
                 same_count: 0,
@@ -87,10 +88,13 @@ impl<'a> IntoIterator for &'a LitsDatabase {
 }
 impl LitsDatabase {
     pub fn new(time_format: LitsTime, value_format: LitsValue) -> LitsDatabase {
-        let mut bytes: BytesMut = "LiTS".into();
-        bytes.put_u8(0x01); // version byte
-        bytes.put_u8(time_format.exponent.zigzag().try_into().unwrap());
-        bytes.put_u8(value_format.exponent.zigzag().try_into().unwrap());
+        let bytes: BytesMut = vec![
+            0x01, // version byte
+            time_format.exponent.zigzag().try_into().unwrap(),
+            value_format.exponent.zigzag().try_into().unwrap(),
+        ]
+        .as_slice()
+        .into();
         let ts_scaler_value =
             (10 as i32).pow(time_format.exponent.abs().try_into().unwrap()) as i64;
         let ts_scaler = match time_format.exponent < 0 {
@@ -311,6 +315,13 @@ impl LitsDatabase {
     pub fn finish(&mut self) {
         self.finish_same_count();
     }
+
+    pub fn to_file(&mut self, path: &str) -> std::io::Result<()> {
+        self.finish();
+        fs::write(path, "LiTS")?; // magic bytes
+        fs::write(path, self.get_data())?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -326,9 +337,9 @@ mod tests {
         db.insert(4, 3.1);
         db.insert(5, 3.1);
         db.finish();
-        println!("{:x?}", &db.bytes[4..]);
+        println!("{:x?}", &db.bytes);
         assert_eq!(
-            db.bytes[4..],
+            db.bytes,
             vec![
                 0x01,                        // version 1
                 0x00,                        // 1 second interval
@@ -347,9 +358,9 @@ mod tests {
         db.insert(1, 75.0);
         db.insert(2, 2.0 * 75.0 + 32.0);
         db.finish();
-        println!("{:x?}", &db.bytes[4..]);
+        println!("{:x?}", &db.bytes);
         assert_eq!(
-            db.bytes[4..],
+            db.bytes,
             vec![
                 0x01,                             // version 1
                 0x00,                             // 1 second interval
@@ -372,7 +383,7 @@ mod tests {
         }
         db.finish();
 
-        println!("{:x?}", &db.bytes[4..]);
+        println!("{:x?}", &db.bytes);
 
         let mut data_decoded: Vec<(i64, f32)> = Default::default();
         for (ts, val) in &db {
