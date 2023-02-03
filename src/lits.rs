@@ -13,24 +13,26 @@ use bytes::{BufMut, BytesMut};
 use std::fs;
 use zende::Zigzag;
 
-pub struct LitsTime {
-    exponent: i8,
+const LITS_VERSION: u8 = 1;
+
+type Decimals = u8;
+
+pub enum LitsTimeUnit {
+    Second(Decimals),
+    Minute,
+    Hour,
+    Day,
+    Week,
+    Month,
+    Year,
 }
 
-impl LitsTime {
-    pub fn seconds(exponent: i8) -> LitsTime {
-        LitsTime { exponent }
-    }
-}
-
-pub struct LitsValue {
-    exponent: i8,
-}
-
-impl LitsValue {
-    pub fn integer(exponent: i8) -> LitsValue {
-        LitsValue { exponent }
-    }
+type Base10Exponent = i8;
+pub enum LitsValueFormat {
+    Integer(Base10Exponent),
+    Float,
+    Double,
+    Utf8String,
 }
 
 #[derive(Default)]
@@ -42,15 +44,9 @@ pub struct LitsDatabaseDecoder {
     same_count: u64,
 }
 
-enum Scaler {
-    Factor(i64),
-    Divisor(i64),
-}
-
 pub struct LitsDatabase {
     bytes: BytesMut,
     same_val_dd_count: u32,
-    ts_scaler: Scaler,
     val_factor: f32,
     /// scaled previous timestamps
     prev_ts: [i64; 2],
@@ -78,7 +74,7 @@ impl<'a> IntoIterator for &'a LitsDatabase {
         LitsDatabaseIter {
             data: &self,
             decoder: LitsDatabaseDecoder {
-                pos_next: 3, // skip header
+                pos_next: 2, // skip header
                 prev_ts: [0, 0],
                 prev_val: [0, 0],
                 same_count: 0,
@@ -87,25 +83,35 @@ impl<'a> IntoIterator for &'a LitsDatabase {
     }
 }
 impl LitsDatabase {
-    pub fn new(time_format: LitsTime, value_format: LitsValue) -> LitsDatabase {
-        let bytes: BytesMut = vec![
-            0x01, // version byte
-            time_format.exponent.zigzag().try_into().unwrap(),
-            value_format.exponent.zigzag().try_into().unwrap(),
-        ]
-        .as_slice()
-        .into();
-        let ts_scaler_value =
-            (10 as i32).pow(time_format.exponent.abs().try_into().unwrap()) as i64;
-        let ts_scaler = match time_format.exponent < 0 {
-            true => Scaler::Factor(ts_scaler_value),
-            false => Scaler::Divisor(ts_scaler_value),
+    pub fn new(time_unit: LitsTimeUnit, value_format: LitsValueFormat) -> LitsDatabase {
+        let mut first_byte = LITS_VERSION << 5;
+        first_byte |= match time_unit {
+            LitsTimeUnit::Second(decimals) => u8::min(decimals, 0x19),
+            LitsTimeUnit::Minute => 0x1A,
+            LitsTimeUnit::Hour => 0x1B,
+            LitsTimeUnit::Day => 0x1C,
+            LitsTimeUnit::Week => 0x1D,
+            LitsTimeUnit::Month => 0x1E,
+            LitsTimeUnit::Year => 0x1F,
         };
-        let val_factor = (10 as f32).powi((-value_format.exponent).into());
+
+        let second_byte = match value_format {
+            LitsValueFormat::Integer(exp) => 0b0100_0000 | exp.zigzag(),
+            LitsValueFormat::Float => 0x0C,
+            LitsValueFormat::Double => 0x0D,
+            LitsValueFormat::Utf8String => 0x0F,
+        };
+
+        let bytes: BytesMut = vec![first_byte, second_byte].as_slice().into();
+
+        let val_factor = match value_format {
+            LitsValueFormat::Integer(exp) => (10 as f32).powi((-exp).into()),
+            _ => 1.0,
+        };
+
         LitsDatabase {
             bytes,
             same_val_dd_count: 0,
-            ts_scaler,
             val_factor,
             prev_ts: [0, 0],
             prev_val: [0, 0],
@@ -151,10 +157,6 @@ impl LitsDatabase {
             let ts_scaled = ts_dd.zigzag() + 2 * decoder.prev_ts[0] - decoder.prev_ts[1];
             let val_scaled = val_dd.zigzag() + 2 * decoder.prev_val[0] - decoder.prev_val[1];
 
-            let ts = match self.ts_scaler {
-                Scaler::Factor(factor) => ts_scaled / factor,
-                Scaler::Divisor(divisor) => ts_scaled * divisor,
-            };
             let val = val_scaled as f32 / self.val_factor;
 
             decoder.prev_ts[1] = decoder.prev_ts[0];
@@ -162,7 +164,7 @@ impl LitsDatabase {
             decoder.prev_val[1] = decoder.prev_val[0];
             decoder.prev_val[0] = val_scaled;
 
-            Some((ts, val))
+            Some((ts_scaled, val))
         } else {
             None
         }
@@ -273,12 +275,13 @@ impl LitsDatabase {
         self.encode_varint(val_dd.zigzag(), Some(0b1000_0000), Some(6));
     }
 
-    pub fn insert(&mut self, timestamp: i64, value: f32) {
-        let ts_scaled = match self.ts_scaler {
-            Scaler::Factor(factor) => timestamp * factor,
-            Scaler::Divisor(divisor) => timestamp / divisor,
-        };
+    /// The timestamp must be in the correct unit already
+    pub fn add(&mut self, ts_scaled: i64, value: f32) {
         let val_scaled = (value * self.val_factor) as i64;
+        self.add_scaled(ts_scaled, val_scaled);
+    }
+
+    pub fn add_scaled(&mut self, ts_scaled: i64, val_scaled: i64) {
 
         if ts_scaled == self.prev_ts[0] {
             // additional values with the same timestamp are discarded
@@ -318,8 +321,7 @@ impl LitsDatabase {
 
     pub fn to_file(&mut self, path: &str) -> std::io::Result<()> {
         self.finish();
-        fs::write(path, "LiTS")?; // magic bytes
-        fs::write(path, self.get_data())?;
+        fs::write(path, ["LiTS".as_bytes(), self.get_data()].concat())?;
         Ok(())
     }
 }
@@ -330,20 +332,19 @@ mod tests {
 
     #[test]
     fn several_same_values() {
-        let mut db = LitsDatabase::new(LitsTime::seconds(0), LitsValue::integer(-1));
-        db.insert(1, 3.1);
-        db.insert(2, 3.1);
-        db.insert(3, 3.1);
-        db.insert(4, 3.1);
-        db.insert(5, 3.1);
+        let mut db = LitsDatabase::new(LitsTimeUnit::Second(0), LitsValueFormat::Integer(-1));
+        db.add(1, 3.1);
+        db.add(2, 3.1);
+        db.add(3, 3.1);
+        db.add(4, 3.1);
+        db.add(5, 3.1);
         db.finish();
-        println!("{:x?}", &db.bytes);
+        println!("{:x?}", &db.bytes as &[u8]);
         assert_eq!(
-            db.bytes,
+            &db.bytes as &[u8],
             vec![
-                0x01,                        // version 1
-                0x00,                        // 1 second interval
-                0x01,                        // int with factor 10^-1
+                0x01 << 5,                   // version 1, 1 second interval
+                0b0100_0001,                 // int with factor 10^-1
                 0b0110_0000 + (1 << 1),      // time interval changed
                 0b1000_0000 + (31 << 1),     // varint: 31
                 0b1000_0000 + (31 << 1) - 1, // varint: -31
@@ -354,17 +355,16 @@ mod tests {
 
     #[test]
     fn large_values() {
-        let mut db = LitsDatabase::new(LitsTime::seconds(0), LitsValue::integer(0));
-        db.insert(1, 75.0);
-        db.insert(2, 2.0 * 75.0 + 32.0);
+        let mut db = LitsDatabase::new(LitsTimeUnit::Second(0), LitsValueFormat::Integer(0));
+        db.add(1, 75.0);
+        db.add(2, 2.0 * 75.0 + 32.0);
         db.finish();
-        println!("{:x?}", &db.bytes);
+        println!("{:x?}", &db.bytes as &[u8]);
         assert_eq!(
-            db.bytes,
+            &db.bytes as &[u8],
             vec![
-                0x01,                             // version 1
-                0x00,                             // 1 second interval
-                0x00,                             // int with factor 10^0
+                0x01 << 5,                        // version 1, 1 second interval
+                0b0100_0000,                      // int with factor 10^0
                 0b0110_0000 + (1 << 1),           // time interval changed
                 0b1101_0110,                      // varint: 150 (part 1)
                 0b0000_0010,                      // varint: 150 (part 2)
@@ -376,10 +376,10 @@ mod tests {
 
     #[test]
     fn encode_decode() {
-        let mut db = LitsDatabase::new(LitsTime::seconds(0), LitsValue::integer(-1));
+        let mut db = LitsDatabase::new(LitsTimeUnit::Second(0), LitsValueFormat::Integer(-1));
         let data = vec![(1, 3.1), (2, 3.5), (3, 2.9), (7, 138723423424.1)];
         for (ts, val) in &data {
-            db.insert(*ts, *val);
+            db.add(*ts, *val);
         }
         db.finish();
 

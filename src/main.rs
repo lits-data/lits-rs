@@ -1,4 +1,4 @@
-use lits::{LitsDatabase, LitsTime, LitsValue};
+use lits::{LitsDatabase, LitsTimeUnit, LitsValueFormat};
 use std::env;
 use std::fs;
 
@@ -12,13 +12,13 @@ fn main() {
 
     let input = fs::read(input_path).unwrap();
 
-    let mut db = LitsDatabase::new(LitsTime::seconds(0), LitsValue::integer(-1));
+    let mut db = LitsDatabase::new(LitsTimeUnit::Second(0), LitsValueFormat::Integer(-1));
 
     let mut data_points = 0;
     for chunk in input.chunks_exact(8) {
         let timestamp = u32::from_be_bytes(chunk[0..4].try_into().unwrap()) as i64;
         let value = f32::from_be_bytes(chunk[4..8].try_into().unwrap());
-        db.insert(timestamp, value);
+        db.add(timestamp, value);
         data_points += 1;
     }
 
