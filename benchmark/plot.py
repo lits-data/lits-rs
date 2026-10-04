@@ -45,6 +45,7 @@ def load(path):
                 {
                     "name": r["dataset"],
                     "channels": int(r["channels"]),
+                    "vector": r["vector"] == "1",
                     "raw": number(r["Raw"]),
                     "values": [number(r[LITS]), best, number(r["Gorilla f64"])],
                     "best_name": best_name,
@@ -122,9 +123,14 @@ def plot(rows, out):
         color=MUTED,
     )
 
-    labels = [
-        f"{r['name']} ({r['channels']} ch.)" if r["channels"] > 1 else r["name"] for r in rows
-    ]
+    def label(r):
+        if r["channels"] == 1:
+            return r["name"]
+        if r["vector"]:
+            return f"{r['name']} (vector, {r['channels']} ch.)"
+        return f"{r['name']} ({r['channels']} series)"
+
+    labels = [label(r) for r in rows]
     ax.set_yticks(y, labels)
     ax.set_ylim(-0.7, n - 0.3)
     ax.set_xscale("log")

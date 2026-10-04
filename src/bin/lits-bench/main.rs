@@ -61,7 +61,7 @@ fn parse_arg(value: Option<&String>, name: &str) -> Result<usize, String> {
 }
 
 /// Compression methods in the order of the result columns
-const METHODS: [&str; 12] = [
+const METHODS: [&str; 13] = [
     "CSV gz",
     "CSV xz",
     "bin zst",
@@ -73,7 +73,8 @@ const METHODS: [&str; 12] = [
     "LiTS int 256",
     "LiTS int 1k",
     "LiTS int 4k",
-    "LiTS int sep.",
+    "LiTS int vector",
+    "LiTS int separate",
 ];
 
 fn run(args: &[String]) -> Result<(), String> {
@@ -94,9 +95,9 @@ fn run(args: &[String]) -> Result<(), String> {
         return Err(USAGE.into());
     }
 
-    let mut csv = format!("dataset,samples,channels,Raw,{}\n", METHODS.join(","));
-    println!("| Dataset | Samples | Ch. | Raw | {} |", METHODS.join(" | "));
-    println!("|---|--:|--:|--:|{}", "--:|".repeat(METHODS.len()));
+    let mut csv = format!("dataset,samples,channels,vector,Raw,{}\n", METHODS.join(","));
+    println!("| Dataset | Samples | Ch. | Vector | Raw | {} |", METHODS.join(" | "));
+    println!("|---|--:|--:|:-:|--:|{}", "--:|".repeat(METHODS.len()));
     let mut failed = false;
     for path in files {
         eprintln!("{} ...", path.display());
@@ -135,9 +136,10 @@ fn run(args: &[String]) -> Result<(), String> {
         sizes.push(lits_double(&ds));
         sizes.push(if fits_f32 { lits_float(&ds) } else { not_f32() });
         for block_size in [256, 1024, 4096] {
-            sizes.push(lits_int(&ds, block_size));
+            sizes.push(lits_int(&ds, ds.vector, block_size));
         }
-        sizes.push(lits_int_separate(&ds));
+        sizes.push(lits_int(&ds, true, 1024));
+        sizes.push(lits_int(&ds, false, 1024));
 
         let cells: Vec<String> = sizes
             .iter()
@@ -154,19 +156,21 @@ fn run(args: &[String]) -> Result<(), String> {
             })
             .collect();
         println!(
-            "| {} | {} | {} | {:.1} | {} |",
+            "| {} | {} | {} | {} | {:.1} | {} |",
             ds.name,
             ds.len(),
             ds.channels.len(),
+            if ds.vector { "yes" } else { "" },
             raw as f64 / values,
             cells.join(" | ")
         );
         let _ = writeln!(
             csv,
-            "{},{},{},{:.3},{}",
+            "{},{},{},{},{:.3},{}",
             ds.name,
             ds.len(),
             ds.channels.len(),
+            ds.vector as u8,
             raw as f64 / values,
             cells.join(",").replace('-', "")
         );
@@ -246,50 +250,60 @@ fn lits_file(
     Ok(file.len())
 }
 
-fn lits_int(ds: &Dataset, block_size: usize) -> Result<usize, String> {
-    let decimals = ds.decimals();
-    let config = Config::new(
-        ds.time_unit,
-        ds.time_zone,
-        ValueFormat::IntBase10(-(decimals as i8)),
-    )
-    .with_channels(ds.channels.len());
-    lits_file(ds, config, block_size, |i, ch| {
-        ds.channels[ch]
-            .scaled(i, decimals)
-            .map_or(Value::Missing, Value::Int)
-    })
+/// Encodes the dataset as one vector or as separate time series (one file per channel) and
+/// returns the total size
+fn lits(
+    ds: &Dataset,
+    vector: bool,
+    block_size: usize,
+    format: impl Fn(usize) -> ValueFormat,
+    value: impl Fn(usize, usize) -> Value,
+) -> Result<usize, String> {
+    if vector {
+        let config = Config::new(ds.time_unit, ds.time_zone, format(0))
+            .with_channels(ds.channels.len());
+        lits_file(ds, config, block_size, value)
+    } else {
+        (0..ds.channels.len())
+            .map(|ch| {
+                let config = Config::new(ds.time_unit, ds.time_zone, format(ch));
+                lits_file(ds, config, block_size, |i, _| value(i, ch))
+            })
+            .sum()
+    }
 }
 
-/// Each channel as separate time series (with its own scaling factor)
-fn lits_int_separate(ds: &Dataset) -> Result<usize, String> {
-    ds.channels
-        .iter()
-        .map(|c| {
-            let config = Config::new(
-                ds.time_unit,
-                ds.time_zone,
-                ValueFormat::IntBase10(-(c.decimals as i8)),
-            );
-            lits_file(ds, config, 1024, |i, _| {
-                c.scaled(i, c.decimals).map_or(Value::Missing, Value::Int)
-            })
-        })
-        .sum()
+/// Scaled integers. In a vector, all channels share the scaling factor, separate time series
+/// have their own scaling factor.
+fn lits_int(ds: &Dataset, vector: bool, block_size: usize) -> Result<usize, String> {
+    let decimals = |ch: usize| {
+        if vector {
+            ds.decimals()
+        } else {
+            ds.channels[ch].decimals
+        }
+    };
+    lits(
+        ds,
+        vector,
+        block_size,
+        |ch| ValueFormat::IntBase10(-(decimals(ch) as i8)),
+        |i, ch| {
+            ds.channels[ch]
+                .scaled(i, decimals(ch))
+                .map_or(Value::Missing, Value::Int)
+        },
+    )
 }
 
 fn lits_float(ds: &Dataset) -> Result<usize, String> {
-    let config = Config::new(ds.time_unit, ds.time_zone, ValueFormat::Float)
-        .with_channels(ds.channels.len());
-    lits_file(ds, config, 1024, |i, ch| {
+    lits(ds, ds.vector, 1024, |_| ValueFormat::Float, |i, ch| {
         ds.channels[ch].values[i].map_or(Value::Missing, |v| Value::Float(v as f32))
     })
 }
 
 fn lits_double(ds: &Dataset) -> Result<usize, String> {
-    let config = Config::new(ds.time_unit, ds.time_zone, ValueFormat::Double)
-        .with_channels(ds.channels.len());
-    lits_file(ds, config, 1024, |i, ch| {
+    lits(ds, ds.vector, 1024, |_| ValueFormat::Double, |i, ch| {
         ds.channels[ch].values[i].map_or(Value::Missing, Value::Double)
     })
 }

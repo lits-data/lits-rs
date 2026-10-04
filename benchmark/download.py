@@ -39,8 +39,12 @@ def fetch(url, path, retries=3):
     raise RuntimeError(f"download of {url} failed")
 
 
-def write_csv(path, header, rows):
+def write_csv(path, header, rows, vector=False):
+    """Writes a CSV file in the common format. `vector` marks similar channels (same quantity
+    and unit), which are stored as one vector instead of separate time series."""
     with open(path, "w", newline="") as f:
+        if vector:
+            f.write("# vector\n")
         f.write(",".join(header) + "\n")
         count = 0
         for row in rows:
@@ -147,7 +151,7 @@ def physionet_ecg(out, raw, record="100"):
             s1 = signed12(b2 | ((b1 & 0xF0) << 4))
             yield [str(n), str(s0), str(s1)]
 
-    write_csv(out / f"physionet-ecg-{record}.csv", ["time_n", "mlii", "v5"], rows())
+    write_csv(out / f"physionet-ecg-{record}.csv", ["time_n", "mlii", "v5"], rows(), vector=True)
 
 
 def local(out, raw):

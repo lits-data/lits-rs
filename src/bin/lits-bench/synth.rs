@@ -130,7 +130,7 @@ pub fn generate(dir: &Path, n: usize) -> Result<(), String> {
     csv.save(dir, "synth-irregular-missing")?;
 
     // 3-axis accelerometer in mg at 100 Hz with noise and phases of motion
-    let mut csv = Csv::new("time_ms,x,y,z");
+    let mut csv = Csv::new("# vector\ntime_ms,x,y,z");
     let mut motion = false;
     for i in 0..n {
         if i % 500 == 0 {

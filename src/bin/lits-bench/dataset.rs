@@ -3,7 +3,11 @@
 //! The first line contains the column names. The first column contains the timestamps as
 //! integers with the unit given by the column name (`time_s`, `time_ms`, `time_us`, `time_ns`
 //! for absolute time or `time_n` for a relative sample number). All other columns contain decimal
-//! numbers, where empty cells or `NaN` are missing values. Lines starting with `#` are ignored.
+//! numbers, where empty cells or `NaN` are missing values. Lines starting with `#` are comments.
+//!
+//! By default, each value column is a separate time series. If the file contains the comment
+//! line `# vector`, all value columns are stored as one vector (only for similar data, e.g. the
+//! axes of an accelerometer).
 
 use std::fs;
 use std::path::Path;
@@ -28,6 +32,8 @@ pub struct Dataset {
     pub csv: Vec<u8>,
     /// Number of rows dropped because of duplicate timestamps
     pub duplicates: usize,
+    /// All channels are stored as one vector
+    pub vector: bool,
 }
 
 impl Dataset {
@@ -69,6 +75,7 @@ impl Dataset {
                 .collect(),
             csv: Vec::new(),
             duplicates: 0,
+            vector: text.lines().any(|l| l.trim() == "# vector"),
         };
         ds.csv.extend_from_slice(header.as_bytes());
         ds.csv.push(b'\n');

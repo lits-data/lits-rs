@@ -37,6 +37,7 @@ The full table with all methods is in [results/results.md](results/results.md).
 
 - First line: column names. The first column contains the timestamps as integers, with the unit given by its name: `time_s`, `time_ms`, `time_us`, `time_ns` (absolute time since the Unix epoch) or `time_n` (relative sample number).
 - Other columns: decimal numbers. Empty cells are missing values.
+- Each value column is stored as a separate time series. If the file contains the comment line `# vector` (before the column names), all value columns are stored as one vector instead. This is only intended for similar data with the same quantity and unit (e.g. the axes of an accelerometer).
 - Rows with the same timestamp as the previous row are dropped (same rule as in the LiTS encoder).
 
 ## Datasets
@@ -65,6 +66,8 @@ All results are in bytes per value (total size divided by the number of samples 
 | Gorilla f32 | Same encoding applied to values as floats (only if all values fit into a float without changing their decimal value) |
 | LiTS f64 / f32 | LiTS file with values as doubles / floats (f32 only if the values fit, see above), 1 KiB blocks |
 | LiTS int 256 / 1k / 4k | LiTS file with scaled integers (number of decimal places of the CSV values), blocks of 256 B / 1 KiB / 4 KiB |
-| LiTS int sep. | Like LiTS int 1k, but each channel stored as separate time series with its own scaling factor |
+| LiTS int vector / separate | Like LiTS int 1k, but with all channels stored as one vector (with a common scaling factor) / as separate time series (each with its own scaling factor), independent of the `# vector` marker |
+
+All LiTS columns except "vector / separate" use the layout of the dataset (vector or separate time series). The sizes of separate time series are summed up.
 
 LiTS files include the file framing (magic bytes, end of block marker and CRC). Each LiTS file is decoded again and compared with the original values.
