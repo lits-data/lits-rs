@@ -1,0 +1,326 @@
+//! Block header
+
+use crate::varint::{read_plain, write_plain};
+use crate::{Error, Result, MAX_CHANNELS, VERSION};
+
+/// Unit of the timestamps
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimeUnit {
+    /// 10^-n seconds (n = 0 to 25)
+    Seconds(u8),
+    Minute,
+    Hour,
+    Day,
+    Week,
+    Month,
+    Year,
+}
+
+impl TimeUnit {
+    pub fn code(self) -> u8 {
+        match self {
+            TimeUnit::Seconds(n) => n,
+            TimeUnit::Minute => 0x1A,
+            TimeUnit::Hour => 0x1B,
+            TimeUnit::Day => 0x1C,
+            TimeUnit::Week => 0x1D,
+            TimeUnit::Month => 0x1E,
+            TimeUnit::Year => 0x1F,
+        }
+    }
+
+    pub fn from_code(code: u8) -> TimeUnit {
+        match code & 0x1F {
+            0x1A => TimeUnit::Minute,
+            0x1B => TimeUnit::Hour,
+            0x1C => TimeUnit::Day,
+            0x1D => TimeUnit::Week,
+            0x1E => TimeUnit::Month,
+            0x1F => TimeUnit::Year,
+            n => TimeUnit::Seconds(n),
+        }
+    }
+}
+
+/// Relative or absolute time with local UTC offset
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimeZone {
+    /// Relative time, counted from the beginning of the measurement
+    Relative,
+    /// Absolute time, local time unknown
+    Unknown,
+    /// Absolute time with UTC offset in steps of 15 minutes (-62 to 63)
+    Offset(i8),
+}
+
+impl TimeZone {
+    pub fn code(self) -> i8 {
+        match self {
+            TimeZone::Relative => -64,
+            TimeZone::Unknown => -63,
+            TimeZone::Offset(n) => n,
+        }
+    }
+
+    pub fn from_code(code: i8) -> TimeZone {
+        match code {
+            -64 => TimeZone::Relative,
+            -63 => TimeZone::Unknown,
+            n => TimeZone::Offset(n),
+        }
+    }
+
+    pub fn is_absolute(self) -> bool {
+        self != TimeZone::Relative
+    }
+}
+
+/// Value format incl. scaling factor for integers
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValueFormat {
+    /// Integer with scaling factor 2^exp (exp = -64 to 63)
+    IntBase2(i8),
+    /// Integer with scaling factor 10^exp (exp = -32 to 31)
+    IntBase10(i8),
+    Bool,
+    Utf8String,
+    Float,
+    Double,
+}
+
+impl ValueFormat {
+    pub fn code(self) -> u8 {
+        match self {
+            ValueFormat::IntBase2(exp) => 0x80 | (exp as u8 & 0x7F),
+            ValueFormat::IntBase10(exp) => 0x40 | (exp as u8 & 0x3F),
+            ValueFormat::Bool => 0x01,
+            ValueFormat::Utf8String => 0x02,
+            ValueFormat::Float => 0x03,
+            ValueFormat::Double => 0x04,
+        }
+    }
+
+    pub fn from_code(code: u8) -> Result<ValueFormat> {
+        if code & 0x80 != 0 {
+            Ok(ValueFormat::IntBase2(((code << 1) as i8) >> 1))
+        } else if code & 0x40 != 0 {
+            Ok(ValueFormat::IntBase10(((code << 2) as i8) >> 2))
+        } else {
+            match code {
+                0x01 => Ok(ValueFormat::Bool),
+                0x02 => Ok(ValueFormat::Utf8String),
+                0x03 => Ok(ValueFormat::Float),
+                0x04 => Ok(ValueFormat::Double),
+                _ => Err(Error::InvalidValueFormat(code)),
+            }
+        }
+    }
+
+    /// Scaling factor for integer formats
+    pub fn scale(self) -> f64 {
+        match self {
+            ValueFormat::IntBase2(exp) => 2f64.powi(exp.into()),
+            ValueFormat::IntBase10(exp) => 10f64.powi(exp.into()),
+            _ => 1.0,
+        }
+    }
+}
+
+/// Header extension types
+pub mod ext {
+    pub const END: u8 = 0x00;
+    pub const NAME: u8 = 0x01;
+    pub const UNIT: u8 = 0x02;
+    pub const DEVICE_ID: u8 = 0x03;
+    pub const TIME_ZONE_NAME: u8 = 0x04;
+    pub const CHANNEL_NAMES: u8 = 0x05;
+    pub const CHANNELS: u8 = 0x40;
+
+    pub fn is_critical(kind: u8) -> bool {
+        kind & 0x40 != 0
+    }
+}
+
+/// Header extension (type-length-value record)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Extension {
+    pub kind: u8,
+    pub value: Vec<u8>,
+}
+
+impl Extension {
+    pub fn new(kind: u8, value: impl Into<Vec<u8>>) -> Extension {
+        Extension {
+            kind,
+            value: value.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Header {
+    pub time_unit: TimeUnit,
+    pub time_zone: TimeZone,
+    pub value_format: ValueFormat,
+    pub start_time: u64,
+    /// Number of channels (from the critical extension `0x40`, 1 if not present)
+    pub channels: usize,
+    /// Ancillary extensions
+    pub metadata: Vec<Extension>,
+}
+
+impl Header {
+    pub fn write(&self, out: &mut Vec<u8>) {
+        let has_ext = self.channels != 1 || !self.metadata.is_empty();
+        out.push(VERSION << 5 | self.time_unit.code());
+        out.push((self.time_zone.code() as u8) << 1 | has_ext as u8);
+        out.push(self.value_format.code());
+        write_plain(out, self.start_time);
+        if has_ext {
+            if self.channels != 1 {
+                let mut value = Vec::new();
+                write_plain(&mut value, self.channels as u64);
+                write_extension(out, ext::CHANNELS, &value);
+            }
+            for e in &self.metadata {
+                write_extension(out, e.kind, &e.value);
+            }
+            out.push(ext::END);
+        }
+    }
+
+    pub fn read(data: &[u8], pos: &mut usize) -> Result<Header> {
+        if data.len() < *pos + 3 {
+            return Err(Error::UnexpectedEnd);
+        }
+        let b = &data[*pos..*pos + 3];
+        *pos += 3;
+        let version = b[0] >> 5;
+        if version != VERSION {
+            return Err(Error::UnsupportedVersion(version));
+        }
+        let mut header = Header {
+            time_unit: TimeUnit::from_code(b[0]),
+            time_zone: TimeZone::from_code((b[1] as i8) >> 1),
+            value_format: ValueFormat::from_code(b[2])?,
+            start_time: read_plain(data, pos)?,
+            channels: 1,
+            metadata: Vec::new(),
+        };
+        if b[1] & 1 != 0 {
+            loop {
+                let kind = *data.get(*pos).ok_or(Error::UnexpectedEnd)?;
+                *pos += 1;
+                if kind == ext::END {
+                    break;
+                }
+                let len = read_plain(data, pos)? as usize;
+                let value = data
+                    .get(*pos..pos.saturating_add(len))
+                    .ok_or(Error::UnexpectedEnd)?;
+                *pos += len;
+                if kind == ext::CHANNELS {
+                    let mut p = 0;
+                    let channels = read_plain(value, &mut p)?;
+                    if p != value.len() {
+                        return Err(Error::InvalidExtension);
+                    }
+                    if channels == 0 || channels > MAX_CHANNELS as u64 {
+                        return Err(Error::InvalidChannelCount);
+                    }
+                    header.channels = channels as usize;
+                } else if ext::is_critical(kind) {
+                    return Err(Error::UnknownCriticalExtension(kind));
+                } else {
+                    header.metadata.push(Extension::new(kind, value));
+                }
+            }
+        }
+        Ok(header)
+    }
+
+    /// Returns the value of an ancillary extension as string
+    pub fn metadata_str(&self, kind: u8) -> Option<&str> {
+        self.metadata
+            .iter()
+            .find(|e| e.kind == kind)
+            .and_then(|e| std::str::from_utf8(&e.value).ok())
+    }
+}
+
+fn write_extension(out: &mut Vec<u8>, kind: u8, value: &[u8]) {
+    out.push(kind);
+    write_plain(out, value.len() as u64);
+    out.extend_from_slice(value);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn value_format_codes() {
+        assert_eq!(ValueFormat::IntBase10(-1).code(), 0x7F);
+        assert_eq!(ValueFormat::IntBase2(-4).code(), 0xFC);
+        assert_eq!(ValueFormat::IntBase10(0).code(), 0x40);
+        for fmt in [
+            ValueFormat::IntBase2(-64),
+            ValueFormat::IntBase2(63),
+            ValueFormat::IntBase10(-32),
+            ValueFormat::IntBase10(31),
+            ValueFormat::Bool,
+            ValueFormat::Utf8String,
+            ValueFormat::Float,
+            ValueFormat::Double,
+        ] {
+            assert_eq!(ValueFormat::from_code(fmt.code()), Ok(fmt));
+        }
+        assert!(ValueFormat::from_code(0x00).is_err());
+        assert!(ValueFormat::from_code(0x05).is_err());
+    }
+
+    #[test]
+    fn header_roundtrip() {
+        let header = Header {
+            time_unit: TimeUnit::Seconds(3),
+            time_zone: TimeZone::Offset(4),
+            value_format: ValueFormat::IntBase2(-4),
+            start_time: 1_700_000_000_000,
+            channels: 3,
+            metadata: vec![
+                Extension::new(ext::NAME, "Acceleration"),
+                Extension::new(ext::CHANNEL_NAMES, "x,y,z"),
+            ],
+        };
+        let mut out = Vec::new();
+        header.write(&mut out);
+        assert_eq!(out[0], 0x23);
+        assert_eq!(out[1], 4 << 1 | 1);
+        let mut pos = 0;
+        assert_eq!(Header::read(&out, &mut pos).unwrap(), header);
+        assert_eq!(pos, out.len());
+    }
+
+    #[test]
+    fn time_zone_special_values() {
+        for tz in [
+            TimeZone::Relative,
+            TimeZone::Unknown,
+            TimeZone::Offset(-48),
+            TimeZone::Offset(0),
+            TimeZone::Offset(56),
+        ] {
+            let b = (tz.code() as u8) << 1;
+            assert_eq!(TimeZone::from_code((b as i8) >> 1), tz);
+        }
+    }
+
+    #[test]
+    fn reject_unknown_critical_extension() {
+        let data = [0x20, 0x01, 0x40, 0x00, 0x41, 0x00, 0x00];
+        assert_eq!(
+            Header::read(&data, &mut 0),
+            Err(Error::UnknownCriticalExtension(0x41))
+        );
+    }
+}
