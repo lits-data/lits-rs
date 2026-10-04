@@ -1,0 +1,180 @@
+//! Loading of datasets in the common benchmark CSV format
+//!
+//! The first line contains the column names. The first column contains the timestamps as
+//! integers with the unit given by the column name (`time_s`, `time_ms`, `time_us`, `time_ns`
+//! for absolute time or `time_n` for a relative sample number). All other columns contain decimal
+//! numbers, where empty cells or `NaN` are missing values. Lines starting with `#` are ignored.
+
+use std::fs;
+use std::path::Path;
+
+use lits::{TimeUnit, TimeZone};
+
+pub struct Channel {
+    /// Maximum number of decimal places of the values
+    pub decimals: u32,
+    pub values: Vec<Option<f64>>,
+    /// Original text of the values, used for exact conversion to scaled integers
+    text: Vec<Option<String>>,
+}
+
+pub struct Dataset {
+    pub name: String,
+    pub time_unit: TimeUnit,
+    pub time_zone: TimeZone,
+    pub times: Vec<u64>,
+    pub channels: Vec<Channel>,
+    /// Size of the CSV text (after limiting the number of rows)
+    pub csv: Vec<u8>,
+    /// Number of rows dropped because of duplicate timestamps
+    pub duplicates: usize,
+}
+
+impl Dataset {
+    pub fn load(path: &Path, max_rows: usize) -> Result<Dataset, String> {
+        let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut lines = text
+            .lines()
+            .map(|l| l.trim_start_matches('\u{feff}'))
+            .filter(|l| !l.is_empty() && !l.starts_with('#'));
+        let header = lines.next().ok_or("empty file")?;
+        let names: Vec<&str> = header.split(',').map(str::trim).collect();
+        let (time_unit, time_zone) = match names[0] {
+            "time_s" => (TimeUnit::Seconds(0), TimeZone::Unknown),
+            "time_ms" => (TimeUnit::Seconds(3), TimeZone::Unknown),
+            "time_us" => (TimeUnit::Seconds(6), TimeZone::Unknown),
+            "time_ns" => (TimeUnit::Seconds(9), TimeZone::Unknown),
+            "time_n" => (TimeUnit::Seconds(0), TimeZone::Relative),
+            other => return Err(format!("unknown time column '{other}'")),
+        };
+        if names.len() < 2 {
+            return Err("no value columns".into());
+        }
+
+        let mut ds = Dataset {
+            name: path
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            time_unit,
+            time_zone,
+            times: Vec::new(),
+            channels: names[1..]
+                .iter()
+                .map(|_| Channel {
+                    decimals: 0,
+                    values: Vec::new(),
+                    text: Vec::new(),
+                })
+                .collect(),
+            csv: Vec::new(),
+            duplicates: 0,
+        };
+        ds.csv.extend_from_slice(header.as_bytes());
+        ds.csv.push(b'\n');
+
+        for (n, line) in lines.enumerate() {
+            if ds.times.len() >= max_rows {
+                break;
+            }
+            let cells: Vec<&str> = line.split(',').map(str::trim).collect();
+            if cells.len() != names.len() {
+                return Err(format!("line {}: expected {} columns", n + 2, names.len()));
+            }
+            let time: u64 = cells[0]
+                .parse()
+                .map_err(|_| format!("line {}: invalid timestamp", n + 2))?;
+            if ds.times.last() == Some(&time) {
+                // same rule as the encoder: keep the first value
+                ds.duplicates += 1;
+                continue;
+            }
+            ds.times.push(time);
+            ds.csv.extend_from_slice(line.as_bytes());
+            ds.csv.push(b'\n');
+            for (ch, cell) in ds.channels.iter_mut().zip(&cells[1..]) {
+                let value = cell.parse::<f64>().ok().filter(|v| v.is_finite());
+                if value.is_some() {
+                    ch.decimals = ch.decimals.max(decimals(cell));
+                }
+                ch.values.push(value);
+                ch.text.push(value.map(|_| cell.to_string()));
+            }
+        }
+        Ok(ds)
+    }
+
+    pub fn len(&self) -> usize {
+        self.times.len()
+    }
+
+    /// Maximum number of decimal places over all channels
+    pub fn decimals(&self) -> u32 {
+        self.channels.iter().map(|c| c.decimals).max().unwrap_or(0)
+    }
+
+    /// Raw binary representation: 8 bytes timestamp and 8 bytes per value (f64, NaN for
+    /// missing values)
+    pub fn raw_binary(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.len() * (8 + 8 * self.channels.len()));
+        for (i, t) in self.times.iter().enumerate() {
+            out.extend_from_slice(&t.to_le_bytes());
+            for ch in &self.channels {
+                out.extend_from_slice(&ch.values[i].unwrap_or(f64::NAN).to_le_bytes());
+            }
+        }
+        out
+    }
+}
+
+impl Channel {
+    /// Value `i` as integer scaled with 10^decimals
+    pub fn scaled(&self, i: usize, decimals: u32) -> Option<i64> {
+        self.text[i].as_deref().map(|s| {
+            parse_scaled(s, decimals).unwrap_or_else(|| {
+                (self.values[i].unwrap() * 10f64.powi(decimals as i32)).round() as i64
+            })
+        })
+    }
+}
+
+/// Number of decimal places of a number in plain decimal notation
+fn decimals(s: &str) -> u32 {
+    if s.contains(['e', 'E']) {
+        // exponential notation: use the number of significant decimal places
+        return 6;
+    }
+    s.split_once('.').map_or(0, |(_, frac)| frac.len() as u32)
+}
+
+/// Exact conversion of a decimal number to an integer scaled with 10^decimals
+fn parse_scaled(s: &str, decimals: u32) -> Option<i64> {
+    let (neg, s) = match s.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, s.strip_prefix('+').unwrap_or(s)),
+    };
+    let (int, frac) = s.split_once('.').unwrap_or((s, ""));
+    if frac.len() > decimals as usize
+        || !int.bytes().chain(frac.bytes()).all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let digits = format!("{int}{frac:0<width$}", width = decimals as usize);
+    let v: i64 = digits.parse().ok()?;
+    Some(if neg { -v } else { v })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scaled_values() {
+        assert_eq!(parse_scaled("23.1", 2), Some(2310));
+        assert_eq!(parse_scaled("-0.05", 2), Some(-5));
+        assert_eq!(parse_scaled("7", 1), Some(70));
+        assert_eq!(parse_scaled("1e3", 0), None);
+        assert_eq!(decimals("1022.95"), 2);
+        assert_eq!(decimals("12"), 0);
+    }
+}
