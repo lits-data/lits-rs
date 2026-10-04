@@ -61,13 +61,15 @@ fn parse_arg(value: Option<&String>, name: &str) -> Result<usize, String> {
 }
 
 /// Compression methods in the order of the result columns
-const METHODS: [&str; 10] = [
+const METHODS: [&str; 12] = [
     "CSV gz",
     "CSV xz",
     "bin zst",
     "bin xz",
-    "Gorilla",
+    "Gorilla f64",
+    "Gorilla f32",
     "LiTS f64",
+    "LiTS f32",
     "LiTS int 256",
     "LiTS int 1k",
     "LiTS int 4k",
@@ -119,12 +121,19 @@ fn run(args: &[String]) -> Result<(), String> {
                 Err("skipped".into())
             });
         }
-        sizes.push(Ok(ds
-            .channels
-            .iter()
-            .map(|c| gorilla::encoded_bytes(&ds.times, &c.values))
-            .sum()));
+        let fits_f32 = ds.fits_f32();
+        let not_f32 = || Err::<usize, String>("skipped".into());
+        let gorilla = |single| -> Result<usize, String> {
+            Ok(ds
+                .channels
+                .iter()
+                .map(|c| gorilla::encoded_bytes(&ds.times, &c.values, single))
+                .sum())
+        };
+        sizes.push(gorilla(false));
+        sizes.push(if fits_f32 { gorilla(true) } else { not_f32() });
         sizes.push(lits_double(&ds));
+        sizes.push(if fits_f32 { lits_float(&ds) } else { not_f32() });
         for block_size in [256, 1024, 4096] {
             sizes.push(lits_int(&ds, block_size));
         }
@@ -267,6 +276,14 @@ fn lits_int_separate(ds: &Dataset) -> Result<usize, String> {
             })
         })
         .sum()
+}
+
+fn lits_float(ds: &Dataset) -> Result<usize, String> {
+    let config = Config::new(ds.time_unit, ds.time_zone, ValueFormat::Float)
+        .with_channels(ds.channels.len());
+    lits_file(ds, config, 1024, |i, ch| {
+        ds.channels[ch].values[i].map_or(Value::Missing, |v| Value::Float(v as f32))
+    })
 }
 
 fn lits_double(ds: &Dataset) -> Result<usize, String> {

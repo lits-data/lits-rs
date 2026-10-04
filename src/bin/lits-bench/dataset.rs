@@ -113,6 +113,18 @@ impl Dataset {
         self.channels.iter().map(|c| c.decimals).max().unwrap_or(0)
     }
 
+    /// Returns true if all values can be stored as float (f32) without changing their decimal
+    /// value
+    pub fn fits_f32(&self) -> bool {
+        self.channels.iter().all(|ch| {
+            let scale = 10f64.powi(ch.decimals as i32);
+            (0..self.len()).all(|i| match ch.values[i] {
+                Some(v) => ch.scaled(i, ch.decimals) == Some((v as f32 as f64 * scale).round() as i64),
+                None => true,
+            })
+        })
+    }
+
     /// Raw binary representation: 8 bytes timestamp and 8 bytes per value (f64, NaN for
     /// missing values)
     pub fn raw_binary(&self) -> Vec<u8> {

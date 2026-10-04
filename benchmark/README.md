@@ -61,8 +61,9 @@ All results are in bytes per value (total size divided by the number of samples 
 | Raw | Binary with 8-byte timestamp and 8-byte double per value |
 | CSV gz / CSV xz | CSV file compressed with `gzip -9` / `xz -9` |
 | bin zst / bin xz | Raw binary compressed with `zstd -19` / `xz -9` |
-| Gorilla | Gorilla encoding (bit-level) of each channel as separate series |
-| LiTS f64 | LiTS file with values as doubles, 1 KiB blocks |
+| Gorilla f64 | Gorilla encoding (bit-level) of each channel as separate series with values as doubles (as in the Gorilla paper) |
+| Gorilla f32 | Same encoding applied to values as floats (only if all values fit into a float without changing their decimal value) |
+| LiTS f64 / f32 | LiTS file with values as doubles / floats (f32 only if the values fit, see above), 1 KiB blocks |
 | LiTS int 256 / 1k / 4k | LiTS file with scaled integers (number of decimal places of the CSV values), blocks of 256 B / 1 KiB / 4 KiB |
 | LiTS int sep. | Like LiTS int 1k, but each channel stored as separate time series with its own scaling factor |
 

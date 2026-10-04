@@ -27,7 +27,7 @@ SERIES = [
     # (label, color, marker)
     ("LiTS (scaled integers, 1 KiB blocks)", "#2a78d6", "o"),
     ("Best general-purpose compressor (gzip / xz / zstd)", "#eb6834", "s"),
-    ("Gorilla", "#1baf7a", "^"),
+    ("Gorilla (doubles, as in the paper)", "#1baf7a", "^"),
 ]
 
 
@@ -46,7 +46,7 @@ def load(path):
                     "name": r["dataset"],
                     "channels": int(r["channels"]),
                     "raw": number(r["Raw"]),
-                    "values": [number(r[LITS]), best, number(r["Gorilla"])],
+                    "values": [number(r[LITS]), best, number(r["Gorilla f64"])],
                     "best_name": best_name,
                 }
             )

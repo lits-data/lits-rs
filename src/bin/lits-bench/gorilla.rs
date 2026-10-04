@@ -3,13 +3,17 @@
 //! Only the number of bits is calculated, following the encoding described in the Gorilla
 //! paper (section 4.1): delta-of-delta timestamps with variable-length prefixes and XOR'ed
 //! floating point values with leading/trailing zero bits.
+//!
+//! The paper only uses doubles. For floats (`single` set), the same encoding is applied to the
+//! 32-bit values.
 
-pub fn encoded_bytes(times: &[u64], values: &[Option<f64>]) -> usize {
+pub fn encoded_bytes(times: &[u64], values: &[Option<f64>], single: bool) -> usize {
     if times.is_empty() {
         return 0;
     }
+    let width: u32 = if single { 32 } else { 64 };
     // first timestamp and value are stored uncompressed
-    let mut bits: u64 = 64 + 64;
+    let mut bits: u64 = 64 + width as u64;
 
     let mut prev_t = times[0] as i64;
     let mut prev_d: i64 = 0;
@@ -29,7 +33,15 @@ pub fn encoded_bytes(times: &[u64], values: &[Option<f64>]) -> usize {
         prev_d = d;
     }
 
-    let bits_of = |v: &Option<f64>| v.unwrap_or(f64::NAN).to_bits();
+    // value bits in the upper bits of a u64, so that the zero counts work for both widths
+    let bits_of = |v: &Option<f64>| {
+        let v = v.unwrap_or(f64::NAN);
+        if single {
+            ((v as f32).to_bits() as u64) << 32
+        } else {
+            v.to_bits()
+        }
+    };
     let mut prev = bits_of(&values[0]);
     // meaningful bit window of the previous value (leading and trailing zeros)
     let mut window: Option<(u32, u32)> = None;
@@ -42,13 +54,14 @@ pub fn encoded_bytes(times: &[u64], values: &[Option<f64>]) -> usize {
             continue;
         }
         let leading = xor.leading_zeros().min(31);
-        let trailing = xor.trailing_zeros();
+        // trailing zeros within the value width
+        let trailing = xor.trailing_zeros() - (64 - width);
         match window {
             Some((l, t)) if leading >= l && trailing >= t => {
-                bits += 2 + (64 - l - t) as u64;
+                bits += 2 + (width - l - t) as u64;
             }
             _ => {
-                bits += 2 + 5 + 6 + (64 - leading - trailing) as u64;
+                bits += 2 + 5 + 6 + (width - leading - trailing) as u64;
                 window = Some((leading, trailing));
             }
         }
@@ -66,6 +79,16 @@ mod tests {
         let values = vec![Some(12.0); 1000];
         // header + first delta (60 needs 9 bits) + 1 bit per timestamp and value
         let bits = 128 + 9 + 998 + 999;
-        assert_eq!(encoded_bytes(&times, &values), (bits as usize).div_ceil(8));
+        assert_eq!(encoded_bytes(&times, &values, false), (bits as usize).div_ceil(8));
+        assert_eq!(encoded_bytes(&times, &values, true), (bits as usize - 32).div_ceil(8));
+    }
+
+    #[test]
+    fn decimal_values() {
+        // 23.1 -> 23.2: 46 meaningful bits as double, 17 as float
+        let times = [0, 60];
+        let values = [Some(23.1), Some(23.2)];
+        assert_eq!(encoded_bytes(&times, &values, false), (128 + 9 + 2 + 11 + 46usize).div_ceil(8));
+        assert_eq!(encoded_bytes(&times, &values, true), (96 + 9 + 2 + 11 + 17usize).div_ceil(8));
     }
 }
