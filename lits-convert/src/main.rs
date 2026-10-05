@@ -1,25 +1,30 @@
 use std::env;
 use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use lits_codec::{
-    read_file, write_file, Config, TimeUnit, TimeZone, Value, ValueFormat, Writer,
-};
+use lits_convert::{decode, encode, Dataset, Format};
 
 const USAGE: &str = "\
 Usage:
-  lits-rs encode <in.bin> <out.lits> [--float | --exp10 <n> | --exp2 <n>] [--block-size <bytes>]
-  lits-rs decode <in.lits>
+  lits-convert encode <in.csv> <out.lits> [--float | --double | --exp10 <n> | --exp2 <n>]
+                      [--block-size <bytes>]
+  lits-convert decode <in.lits> ... [-o <out.csv>]
 
-Input files for encoding contain samples of 8 bytes: timestamp (big-endian i32) and value
-(big-endian f32), as created by data/csv2bin.py. Values are stored as scaled integers with
-exponent 10^-1 by default.";
+`encode` converts a CSV file (see benchmark/README.md for the format) into LiTS. Values are
+stored as scaled integers with the number of decimal places of the CSV values by default.
+Vectors (marked with `# vector`) and files with a single value column are stored in one LiTS
+file, otherwise each column is stored in a separate file `<out>-<column>.lits`.
+
+`decode` converts one or more LiTS files into CSV (joined by timestamp), written to stdout by
+default.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
-        Some("encode") if args.len() >= 3 => encode(&args[1], &args[2], &args[3..]),
-        Some("decode") if args.len() == 2 => decode(&args[1]),
+        Some("encode") if args.len() >= 3 => run_encode(&args[1], &args[2], &args[3..]),
+        Some("decode") if args.len() >= 2 => run_decode(&args[1..]),
         _ => Err(USAGE.into()),
     };
     match result {
@@ -31,8 +36,8 @@ fn main() -> ExitCode {
     }
 }
 
-fn encode(input_path: &str, output_path: &str, options: &[String]) -> Result<(), String> {
-    let mut format = ValueFormat::IntBase10(-1);
+fn run_encode(input: &str, output: &str, options: &[String]) -> Result<(), String> {
+    let mut format = Format::Auto;
     let mut block_size = 1024;
     let mut opts = options.iter();
     while let Some(opt) = opts.next() {
@@ -42,93 +47,74 @@ fn encode(input_path: &str, output_path: &str, options: &[String]) -> Result<(),
                 .ok_or_else(|| format!("missing or invalid value for {opt}"))
         };
         match opt.as_str() {
-            "--float" => format = ValueFormat::Float,
-            "--exp10" => format = ValueFormat::IntBase10(arg()? as i8),
-            "--exp2" => format = ValueFormat::IntBase2(arg()? as i8),
+            "--float" => format = Format::Float,
+            "--double" => format = Format::Double,
+            "--exp10" => format = Format::IntBase10(arg()? as i8),
+            "--exp2" => format = Format::IntBase2(arg()? as i8),
             "--block-size" => block_size = arg()? as usize,
             _ => return Err(format!("unknown option {opt}\n\n{USAGE}")),
         }
     }
 
-    let input = fs::read(input_path).map_err(|e| format!("{input_path}: {e}"))?;
-    let config = Config::new(TimeUnit::Seconds(0), TimeZone::Relative, format);
-    let mut writer = Writer::new(config, block_size).map_err(|e| e.to_string())?;
-    let scale = format.scale();
-
-    let mut samples = 0;
-    for chunk in input.as_chunks::<8>().0 {
-        let time = i32::from_be_bytes(chunk[0..4].try_into().unwrap()) as u64;
-        let raw = f32::from_be_bytes(chunk[4..8].try_into().unwrap());
-        let value = if raw.is_nan() {
-            Value::Missing
-        } else if format == ValueFormat::Float {
-            Value::Float(raw)
+    let ds = Dataset::load(Path::new(input), usize::MAX)?;
+    let outputs = encode(&ds, format, block_size)?;
+    let output = PathBuf::from(output);
+    let mut total = 0;
+    for out in &outputs {
+        let path = if outputs.len() == 1 {
+            output.clone()
         } else {
-            Value::Int((raw as f64 / scale).round() as i64)
+            let stem = output.file_stem().unwrap_or_default().to_string_lossy();
+            output.with_file_name(format!("{stem}-{}.lits", out.name))
         };
-        if writer.push(time, &[value]).map_err(|e| e.to_string())? {
-            samples += 1;
-        }
+        fs::write(&path, &out.file).map_err(|e| format!("{}: {e}", path.display()))?;
+        println!("wrote {} ({} bytes)", path.display(), out.file.len());
+        total += out.file.len();
     }
 
-    let blocks = writer.finish();
-    let output = write_file(&blocks);
-    fs::write(output_path, &output).map_err(|e| format!("{output_path}: {e}"))?;
-
+    let values = (ds.len() * ds.channels.len()).max(1);
     println!(
-        "Encoded {samples} samples in {} blocks: {} bytes -> {} bytes ({:.2} bytes/sample, ratio {:.1})",
-        blocks.len(),
-        input.len(),
-        output.len(),
-        output.len() as f64 / samples.max(1) as f64,
-        input.len() as f64 / output.len() as f64,
+        "Encoded {} samples with {} values: {} bytes CSV -> {total} bytes LiTS ({:.3} bytes/value)",
+        ds.len(),
+        ds.channels.len(),
+        ds.csv.len(),
+        total as f64 / values as f64,
     );
+    if ds.duplicates > 0 {
+        println!("{} rows with duplicate timestamps were dropped", ds.duplicates);
+    }
     Ok(())
 }
 
-fn decode(input_path: &str) -> Result<(), String> {
-    let input = fs::read(input_path).map_err(|e| format!("{input_path}: {e}"))?;
-    let contents = read_file(&input).map_err(|e| e.to_string())?;
-    for file_block in &contents.blocks {
-        let format = file_block.block.header.value_format;
-        for sample in &file_block.block.samples {
-            let values: Vec<String> = sample.values.iter().map(|v| format_value(v, format)).collect();
-            println!("{},{}", sample.time, values.join(","));
+fn run_decode(args: &[String]) -> Result<(), String> {
+    let mut inputs = Vec::new();
+    let mut output = None;
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        if arg == "-o" {
+            output = Some(it.next().ok_or(USAGE)?);
+        } else {
+            inputs.push(arg);
         }
     }
-    let unverified = contents.blocks.iter().filter(|b| !b.verified).count();
-    eprintln!(
-        "Decoded {} blocks ({unverified} unverified), {} bytes skipped",
-        contents.blocks.len(),
-        contents.skipped_bytes
-    );
+    let files = inputs
+        .iter()
+        .map(|path| fs::read(path).map_err(|e| format!("{path}: {e}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    let decoded = decode(&files)?;
+    match output {
+        Some(path) => fs::write(path, &decoded.csv).map_err(|e| format!("{path}: {e}"))?,
+        None => match io::stdout().write_all(decoded.csv.as_bytes()) {
+            // e.g. output piped to `head`
+            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => {}
+            result => result.map_err(|e| e.to_string())?,
+        },
+    }
+    if decoded.unverified_blocks > 0 || decoded.skipped_bytes > 0 {
+        eprintln!(
+            "warning: {} incomplete blocks without CRC, {} bytes of corrupted blocks skipped",
+            decoded.unverified_blocks, decoded.skipped_bytes
+        );
+    }
     Ok(())
-}
-
-fn format_value(value: &Value, format: ValueFormat) -> String {
-    match (value, format) {
-        (Value::Int(v), ValueFormat::IntBase10(exp)) => format_decimal(*v, exp),
-        (Value::Int(v), _) => (*v as f64 * format.scale()).to_string(),
-        (Value::Bool(b), _) => (*b as u8).to_string(),
-        (Value::Float(f), _) => f.to_string(),
-        (Value::Double(f), _) => f.to_string(),
-        (Value::Str(s), _) => s.clone(),
-        (Value::Missing, _) => String::new(),
-    }
-}
-
-/// Formats `v * 10^exp` exactly
-fn format_decimal(v: i64, exp: i8) -> String {
-    let sign = if v < 0 { "-" } else { "" };
-    let digits = v.unsigned_abs().to_string();
-    if exp >= 0 {
-        if v == 0 {
-            return digits;
-        }
-        return format!("{sign}{digits}{}", "0".repeat(exp as usize));
-    }
-    let decimals = exp.unsigned_abs() as usize;
-    let digits = format!("{digits:0>width$}", width = decimals + 1);
-    let (int, frac) = digits.split_at(digits.len() - decimals);
-    format!("{sign}{int}.{frac}")
 }

@@ -1,5 +1,325 @@
 //! Conversion between CSV files and LiTS files
+//!
+//! The CSV format is described in `benchmark/README.md` of the LiTS repository: the first
+//! column contains integer timestamps (`time_s`, `time_ms`, `time_us`, `time_ns` or `time_n`
+//! for a relative sample number), all other columns contain decimal numbers (empty cells are
+//! missing values). Each value column is a separate time series, unless the file contains the
+//! comment line `# vector`.
 
 pub mod csv;
 
+use std::collections::HashMap;
+
 pub use csv::{Channel, Dataset};
+use lits_codec::{
+    ext, read_file, write_file, Config, TimeUnit, TimeZone, Value, ValueFormat, Writer,
+};
+
+/// Value format used for encoding
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    /// Scaled integers with the number of decimal places of the CSV values
+    Auto,
+    IntBase10(i8),
+    IntBase2(i8),
+    Float,
+    Double,
+}
+
+/// LiTS file created from a CSV file
+pub struct Output {
+    /// Name of the time series (column name or name of the dataset for vectors)
+    pub name: String,
+    pub file: Vec<u8>,
+}
+
+/// Encodes the dataset into LiTS files: one file for vectors or datasets with a single value
+/// column, otherwise one file per column (as a file contains a single time series).
+pub fn encode(ds: &Dataset, format: Format, max_block_size: usize) -> Result<Vec<Output>, String> {
+    if ds.vector || ds.channels.len() == 1 {
+        let channels: Vec<usize> = (0..ds.channels.len()).collect();
+        let name = if ds.vector {
+            ds.name.clone()
+        } else {
+            ds.channels[0].name.clone()
+        };
+        let file = encode_series(ds, &channels, &name, format, max_block_size)?;
+        Ok(vec![Output { name, file }])
+    } else {
+        ds.channels
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let file = encode_series(ds, &[i], &c.name, format, max_block_size)?;
+                Ok(Output {
+                    name: c.name.clone(),
+                    file,
+                })
+            })
+            .collect()
+    }
+}
+
+fn encode_series(
+    ds: &Dataset,
+    channels: &[usize],
+    name: &str,
+    format: Format,
+    max_block_size: usize,
+) -> Result<Vec<u8>, String> {
+    let decimals = channels.iter().map(|&c| ds.channels[c].decimals).max().unwrap_or(0);
+    let value_format = match format {
+        Format::Auto => {
+            if decimals > 32 {
+                return Err(format!("{name}: too many decimal places"));
+            }
+            ValueFormat::IntBase10(-(decimals as i8))
+        }
+        Format::IntBase10(exp) => ValueFormat::IntBase10(exp),
+        Format::IntBase2(exp) => ValueFormat::IntBase2(exp),
+        Format::Float => ValueFormat::Float,
+        Format::Double => ValueFormat::Double,
+    };
+    let mut config = Config::new(ds.time_unit, ds.time_zone, value_format)
+        .with_channels(channels.len())
+        .with_metadata(ext::NAME, name);
+    if channels.len() > 1 {
+        let names: Vec<&str> = channels.iter().map(|&c| ds.channels[c].name.as_str()).collect();
+        config = config.with_metadata(ext::CHANNEL_NAMES, names.join(","));
+    }
+    let mut writer = Writer::new(config, max_block_size).map_err(|e| e.to_string())?;
+
+    let value = |i: usize, ch: &Channel| -> Value {
+        let Some(v) = ch.values[i] else {
+            return Value::Missing;
+        };
+        match value_format {
+            ValueFormat::IntBase10(exp) if exp <= 0 => {
+                Value::Int(ch.scaled(i, (-exp) as u32).unwrap_or(0))
+            }
+            ValueFormat::IntBase10(_) | ValueFormat::IntBase2(_) => {
+                Value::Int((v / value_format.scale()).round() as i64)
+            }
+            ValueFormat::Float => Value::Float(v as f32),
+            _ => Value::Double(v),
+        }
+    };
+    for (i, &time) in ds.times.iter().enumerate() {
+        let values: Vec<Value> = channels.iter().map(|&c| value(i, &ds.channels[c])).collect();
+        writer.push(time, &values).map_err(|e| e.to_string())?;
+    }
+    Ok(write_file(&writer.finish()))
+}
+
+/// Result of decoding LiTS files to CSV
+pub struct Decoded {
+    pub csv: String,
+    /// Number of blocks without CRC (incomplete last block of a file)
+    pub unverified_blocks: usize,
+    /// Number of bytes skipped because of corrupted blocks
+    pub skipped_bytes: usize,
+}
+
+/// Decodes one or more LiTS files into a single CSV text. The time series are joined by their
+/// timestamps (missing values for timestamps which only exist in some of the series). The rows
+/// are in the order of their first appearance in the files. If a timestamp occurs several
+/// times in a file (e.g. because the clock went backwards), the n-th occurrences are joined.
+pub fn decode(files: &[Vec<u8>]) -> Result<Decoded, String> {
+    let mut columns: Vec<String> = Vec::new();
+    let mut rows: Vec<(u64, Vec<String>)> = Vec::new();
+    // row index for timestamp and its number of occurrences before
+    let mut index: HashMap<(u64, usize), usize> = HashMap::new();
+    let mut time_column = None;
+    let mut vector = false;
+    let mut decoded = Decoded {
+        csv: String::new(),
+        unverified_blocks: 0,
+        skipped_bytes: 0,
+    };
+
+    for (n, file) in files.iter().enumerate() {
+        let contents = read_file(file).map_err(|e| format!("file {}: {e}", n + 1))?;
+        decoded.skipped_bytes += contents.skipped_bytes;
+        let Some(first) = contents.blocks.first() else {
+            continue;
+        };
+        let header = &first.block.header;
+        let names = channel_names(header, n);
+        vector |= names.len() > 1;
+        let offset = columns.len();
+        columns.extend(names);
+        let mut occurrences: HashMap<u64, usize> = HashMap::new();
+
+        for file_block in &contents.blocks {
+            decoded.unverified_blocks += !file_block.verified as usize;
+            let header = &file_block.block.header;
+            let column = time_column_name(header.time_unit, header.time_zone)
+                .ok_or_else(|| format!("file {}: time unit not supported in CSV", n + 1))?;
+            if *time_column.get_or_insert(column) != column {
+                return Err("files with different time units can't be joined".into());
+            }
+            for sample in &file_block.block.samples {
+                let count = occurrences.entry(sample.time).or_default();
+                let key = (sample.time, *count);
+                *count += 1;
+                let i = *index.entry(key).or_insert_with(|| {
+                    rows.push((sample.time, Vec::new()));
+                    rows.len() - 1
+                });
+                let row = &mut rows[i].1;
+                row.resize(offset, String::new());
+                for v in &sample.values {
+                    row.push(format_value(v, header.value_format)?);
+                }
+            }
+        }
+    }
+
+    let Some(time_column) = time_column else {
+        return Err("no samples found".into());
+    };
+    if vector && files.len() == 1 {
+        decoded.csv.push_str("# vector\n");
+    }
+    decoded.csv.push_str(time_column);
+    for c in &columns {
+        decoded.csv.push(',');
+        decoded.csv.push_str(c);
+    }
+    decoded.csv.push('\n');
+    for (time, mut values) in rows {
+        values.resize(columns.len(), String::new());
+        decoded.csv.push_str(&time.to_string());
+        for v in values {
+            decoded.csv.push(',');
+            decoded.csv.push_str(&v);
+        }
+        decoded.csv.push('\n');
+    }
+    Ok(decoded)
+}
+
+/// Column names of a time series from its metadata
+fn channel_names(header: &lits_codec::Header, file_index: usize) -> Vec<String> {
+    let name = header
+        .metadata_str(ext::NAME)
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("value{}", file_index + 1));
+    if header.channels == 1 {
+        return vec![name];
+    }
+    let names: Vec<String> = header
+        .metadata_str(ext::CHANNEL_NAMES)
+        .map(|s| s.split(',').map(str::to_string).collect())
+        .unwrap_or_default();
+    if names.len() == header.channels {
+        names
+    } else {
+        (0..header.channels).map(|i| format!("{name}_{i}")).collect()
+    }
+}
+
+/// Name of the time column in the CSV format for the time unit
+fn time_column_name(unit: TimeUnit, zone: TimeZone) -> Option<&'static str> {
+    match (unit, zone.is_absolute()) {
+        (TimeUnit::Seconds(0), true) => Some("time_s"),
+        (TimeUnit::Seconds(3), true) => Some("time_ms"),
+        (TimeUnit::Seconds(6), true) => Some("time_us"),
+        (TimeUnit::Seconds(9), true) => Some("time_ns"),
+        (TimeUnit::Seconds(0), false) => Some("time_n"),
+        _ => None,
+    }
+}
+
+fn format_value(value: &Value, format: ValueFormat) -> Result<String, String> {
+    Ok(match (value, format) {
+        (Value::Int(v), ValueFormat::IntBase10(exp)) => format_decimal(*v, exp),
+        (Value::Int(v), _) => (*v as f64 * format.scale()).to_string(),
+        (Value::Bool(b), _) => (*b as u8).to_string(),
+        (Value::Float(f), _) => f.to_string(),
+        (Value::Double(f), _) => f.to_string(),
+        (Value::Str(s), _) if s.contains([',', '\n', '\r']) => {
+            return Err("strings with commas or line breaks are not supported in CSV".into())
+        }
+        (Value::Str(s), _) => s.clone(),
+        (Value::Missing, _) => String::new(),
+    })
+}
+
+/// Formats `v * 10^exp` exactly
+pub fn format_decimal(v: i64, exp: i8) -> String {
+    let sign = if v < 0 { "-" } else { "" };
+    let digits = v.unsigned_abs().to_string();
+    if exp >= 0 {
+        if v == 0 {
+            return digits;
+        }
+        return format!("{sign}{digits}{}", "0".repeat(exp as usize));
+    }
+    let decimals = exp.unsigned_abs() as usize;
+    let digits = format!("{digits:0>width$}", width = decimals + 1);
+    let (int, frac) = digits.split_at(digits.len() - decimals);
+    format!("{sign}{int}.{frac}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn roundtrip(csv: &str, format: Format, expected_files: usize) -> String {
+        let ds = Dataset::parse("test", csv, usize::MAX).unwrap();
+        let outputs = encode(&ds, format, 256).unwrap();
+        assert_eq!(outputs.len(), expected_files);
+        let files: Vec<Vec<u8>> = outputs.into_iter().map(|o| o.file).collect();
+        let decoded = decode(&files).unwrap();
+        assert_eq!(decoded.unverified_blocks, 0);
+        assert_eq!(decoded.skipped_bytes, 0);
+        decoded.csv
+    }
+
+    #[test]
+    fn separate_series() {
+        let csv = "time_s,temperature,humidity\n\
+                   1700000000,23.1,45\n\
+                   1700000060,23.2,\n\
+                   1700000120,-0.5,46\n";
+        assert_eq!(roundtrip(csv, Format::Auto, 2), csv);
+    }
+
+    #[test]
+    fn vector() {
+        let csv = "# vector\ntime_ms,x,y,z\n\
+                   1700000000000,1,-8,991\n\
+                   1700000000010,,-7,990\n";
+        assert_eq!(roundtrip(csv, Format::Auto, 1), csv);
+    }
+
+    #[test]
+    fn decimals_are_normalized() {
+        let csv = "time_n,value\n0,1.5\n1,2.25\n2,3\n";
+        let expected = "time_n,value\n0,1.50\n1,2.25\n2,3.00\n";
+        assert_eq!(roundtrip(csv, Format::Auto, 1), expected);
+    }
+
+    #[test]
+    fn floats() {
+        let csv = "time_s,value\n10,1.5\n20,-0.25\n30,\n";
+        assert_eq!(roundtrip(csv, Format::Float, 1), csv);
+        assert_eq!(roundtrip(csv, Format::Double, 1), csv);
+    }
+
+    #[test]
+    fn clock_going_backwards() {
+        // e.g. local time at the end of daylight saving time
+        let csv = "time_s,a,b\n100,1,2\n200,3,4\n150,5,6\n200,7,8\n";
+        assert_eq!(roundtrip(csv, Format::Auto, 2), csv);
+    }
+
+    #[test]
+    fn decimal_formatting() {
+        assert_eq!(format_decimal(231, -1), "23.1");
+        assert_eq!(format_decimal(-5, -2), "-0.05");
+        assert_eq!(format_decimal(7, 2), "700");
+        assert_eq!(format_decimal(0, 3), "0");
+    }
+}
