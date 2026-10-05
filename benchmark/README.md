@@ -4,6 +4,8 @@ Compares the size of LiTS files with other compression methods for real and synt
 
 ## Usage
 
+All commands are run from the root directory of the repository.
+
     # download public datasets and convert local data from ../data
     python3 benchmark/download.py [dwd | air-quality | household-power | ecg | local ...]
 
