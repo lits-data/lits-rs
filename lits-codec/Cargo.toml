@@ -1,0 +1,7 @@
+[package]
+name = "lits-codec"
+description = "Encoder and decoder for the LiTS (Lightweight Time Series) format"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

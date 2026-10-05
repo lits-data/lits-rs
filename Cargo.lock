@@ -3,5 +3,20 @@
 version = 4
 
 [[package]]
-name = "lits-rs"
+name = "lits-bench"
 version = "0.1.0"
+dependencies = [
+ "lits-codec",
+ "lits-convert",
+]
+
+[[package]]
+name = "lits-codec"
+version = "0.1.0"
+
+[[package]]
+name = "lits-convert"
+version = "0.1.0"
+dependencies = [
+ "lits-codec",
+]

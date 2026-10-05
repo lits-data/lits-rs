@@ -1,0 +1,10 @@
+[package]
+name = "lits-bench"
+description = "Benchmark of the LiTS format compared to other compression methods"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+lits-codec = { path = "../lits-codec" }
+lits-convert = { path = "../lits-convert" }

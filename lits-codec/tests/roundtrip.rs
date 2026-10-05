@@ -1,4 +1,4 @@
-use lits::{
+use lits_codec::{
     decode_block, ext, read_file, write_file, BlockEncoder, Config, Error, TimeUnit, TimeZone,
     Value, ValueFormat, Writer,
 };
@@ -303,7 +303,7 @@ fn test_file() -> (Vec<u8>, usize) {
     (write_file(&blocks), n as usize)
 }
 
-fn sample_count(contents: &lits::FileContents) -> usize {
+fn sample_count(contents: &lits_codec::FileContents) -> usize {
     contents.blocks.iter().map(|b| b.block.samples.len()).sum()
 }
 

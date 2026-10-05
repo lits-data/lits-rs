@@ -1,6 +1,5 @@
 //! Benchmark of the LiTS compression compared to other methods
 
-mod dataset;
 mod gorilla;
 mod synth;
 
@@ -12,8 +11,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::thread;
 
-use dataset::Dataset;
-use lits::{read_file, write_file, Config, Value, ValueFormat, Writer};
+use lits_codec::{read_file, write_file, Config, Value, ValueFormat, Writer};
+use lits_convert::Dataset;
 
 const USAGE: &str = "\
 Usage:

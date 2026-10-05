@@ -1,0 +1,8 @@
+[package]
+name = "lits-convert"
+description = "Conversion between CSV files and the LiTS (Lightweight Time Series) format"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+lits-codec = { path = "../lits-codec" }

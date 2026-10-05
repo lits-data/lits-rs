@@ -1,4 +1,4 @@
-//! Loading of datasets in the common benchmark CSV format
+//! Reading of CSV files in the common format
 //!
 //! The first line contains the column names. The first column contains the timestamps as
 //! integers with the unit given by the column name (`time_s`, `time_ms`, `time_us`, `time_ns`
@@ -12,9 +12,10 @@
 use std::fs;
 use std::path::Path;
 
-use lits::{TimeUnit, TimeZone};
+use lits_codec::{TimeUnit, TimeZone};
 
 pub struct Channel {
+    pub name: String,
     /// Maximum number of decimal places of the values
     pub decimals: u32,
     pub values: Vec<Option<f64>>,
@@ -28,7 +29,7 @@ pub struct Dataset {
     pub time_zone: TimeZone,
     pub times: Vec<u64>,
     pub channels: Vec<Channel>,
-    /// Size of the CSV text (after limiting the number of rows)
+    /// CSV text (after limiting the number of rows and removing duplicates)
     pub csv: Vec<u8>,
     /// Number of rows dropped because of duplicate timestamps
     pub duplicates: usize,
@@ -37,8 +38,18 @@ pub struct Dataset {
 }
 
 impl Dataset {
+    /// Loads a CSV file, using the file name (without extension) as name of the dataset
     pub fn load(path: &Path, max_rows: usize) -> Result<Dataset, String> {
         let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let name = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        Dataset::parse(&name, &text, max_rows).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// Parses CSV text with at most `max_rows` rows
+    pub fn parse(name: &str, text: &str, max_rows: usize) -> Result<Dataset, String> {
         let mut lines = text
             .lines()
             .map(|l| l.trim_start_matches('\u{feff}'))
@@ -58,16 +69,14 @@ impl Dataset {
         }
 
         let mut ds = Dataset {
-            name: path
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+            name: name.to_string(),
             time_unit,
             time_zone,
             times: Vec::new(),
             channels: names[1..]
                 .iter()
-                .map(|_| Channel {
+                .map(|n| Channel {
+                    name: n.to_string(),
                     decimals: 0,
                     values: Vec::new(),
                     text: Vec::new(),
@@ -113,6 +122,10 @@ impl Dataset {
 
     pub fn len(&self) -> usize {
         self.times.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.times.is_empty()
     }
 
     /// Maximum number of decimal places over all channels
