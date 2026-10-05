@@ -10,6 +10,7 @@ const USAGE: &str = "\
 Usage:
   lits-rs encode <in.bin> <out.lits> [--float | --exp10 <n> | --exp2 <n>] [--block-size <bytes>]
   lits-rs decode <in.lits>
+  lits-rs test-vectors <dir>
 
 Input files for encoding contain samples of 8 bytes: timestamp (big-endian i32) and value
 (big-endian f32), as created by data/csv2bin.py. Values are stored as scaled integers with
@@ -20,6 +21,7 @@ fn main() -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("encode") if args.len() >= 3 => encode(&args[1], &args[2], &args[3..]),
         Some("decode") if args.len() == 2 => decode(&args[1]),
+        Some("test-vectors") if args.len() == 2 => test_vectors(&args[1]),
         _ => Err(USAGE.into()),
     };
     match result {
@@ -102,6 +104,18 @@ fn decode(input_path: &str) -> Result<(), String> {
         contents.blocks.len(),
         contents.skipped_bytes
     );
+    Ok(())
+}
+
+/// Writes the test vectors for other implementations
+fn test_vectors(dir: &str) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|e| format!("{dir}: {e}"))?;
+    for tv in lits::test_vectors::test_vectors() {
+        let path = format!("{dir}/{}.txt", tv.name);
+        let text = lits::test_vectors::render(&tv).map_err(|e| format!("{}: {e}", tv.name))?;
+        fs::write(&path, text).map_err(|e| format!("{path}: {e}"))?;
+        println!("wrote {path}");
+    }
     Ok(())
 }
 

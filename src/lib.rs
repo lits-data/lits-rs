@@ -12,6 +12,8 @@ mod decoder;
 mod encoder;
 mod file;
 mod header;
+#[doc(hidden)]
+pub mod test_vectors;
 mod varint;
 
 use std::fmt;
