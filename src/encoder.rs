@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::mem;
 
 use crate::header::{ext, Extension, Header, TimeUnit, TimeZone, ValueFormat};
-use crate::varint::{write_tagged, zigzag, INT_BITS, RLE_BITS, STR_BITS, TIME_BITS};
+use crate::varint::{tagged_len, write_tagged, zigzag, INT_BITS, RLE_BITS, STR_BITS, TIME_BITS};
 use crate::{Error, Result, Value, MAX_CHANNELS};
 
 const TAG_RLE: u8 = 0x00;
@@ -92,6 +92,7 @@ impl Config {
 }
 
 /// Encoding of a single value
+#[derive(Clone)]
 enum Kind {
     /// Value unchanged (stored with RLE or timestamp tag only)
     Unchanged,
@@ -100,6 +101,7 @@ enum Kind {
 }
 
 /// One value of the stream, waiting to be written
+#[derive(Clone)]
 struct Slot {
     /// Delta-of-delta of the timestamp (only non-zero for the first channel of a vector)
     dd: i64,
@@ -118,6 +120,7 @@ struct Channel {
 }
 
 /// Encodes samples into a single block
+#[derive(Clone)]
 pub struct BlockEncoder {
     header: Header,
     /// Encoded header, available after the first sample
@@ -213,17 +216,51 @@ impl BlockEncoder {
         !self.started
     }
 
-    /// Approximate size of the block (without file framing)
-    pub fn len(&self) -> usize {
-        let pending: usize = self
-            .queue
-            .iter()
-            .map(|s| match &s.kind {
-                Kind::Unchanged => 1,
-                Kind::Changed(b) => b.len(),
-            })
-            .sum();
-        self.header_bytes.len() + self.data.len() + (self.rle > 0) as usize + pending
+    /// Exact size of the block (without file framing) if it was finished now
+    pub fn finish_len(&self) -> usize {
+        if !self.started {
+            return 0;
+        }
+        let rle_len = |rle: u64| if rle > 0 { tagged_len(RLE_BITS, rle) } else { 0 };
+        let mut len = self.header_bytes.len() + self.data.len();
+        // pending values are written individually when the block is finished
+        let mut rle = self.rle;
+        for s in &self.queue {
+            match (&s.kind, s.dd != 0) {
+                (Kind::Unchanged, false) => rle += 1,
+                (kind, time_changed) => {
+                    len += rle_len(rle);
+                    rle = 0;
+                    if time_changed {
+                        len += tagged_len(TIME_BITS, zigzag(s.dd));
+                    }
+                    if let Kind::Changed(b) = kind {
+                        len += b.len();
+                    }
+                }
+            }
+        }
+        len + rle_len(rle)
+    }
+
+    /// Returns true if the sample is guaranteed to fit into a block with `max_size` bytes
+    ///
+    /// The block size after adding the sample is estimated with the exact current size plus
+    /// the maximum size of the sample: a timestamp tag, a pending RLE count and the maximum size
+    /// of each value.
+    pub fn has_room(&self, time: u64, values: &[Value], max_size: usize) -> bool {
+        let current = if self.started {
+            self.finish_len()
+        } else {
+            let mut header = self.header.clone();
+            header.start_time = time;
+            let mut bytes = Vec::new();
+            header.write(&mut bytes);
+            bytes.len()
+        };
+        let format = self.header.value_format;
+        let sample: usize = values.iter().map(|v| max_value_len(format, v)).sum();
+        current + 2 * MAX_VARINT_LEN + sample <= max_size
     }
 
     /// Finishes the block and returns its bytes (without file framing), or `None` if the
@@ -420,6 +457,22 @@ impl BlockEncoder {
     }
 }
 
+/// Maximum length of a varint (64 bits)
+const MAX_VARINT_LEN: usize = 10;
+
+/// Maximum number of bytes needed to store a value
+fn max_value_len(format: ValueFormat, value: &Value) -> usize {
+    match format {
+        ValueFormat::IntBase2(_) | ValueFormat::IntBase10(_) | ValueFormat::Bool => MAX_VARINT_LEN,
+        ValueFormat::Float => 1 + 4,
+        ValueFormat::Double => 1 + 8,
+        ValueFormat::Utf8String => match value {
+            Value::Str(s) => MAX_VARINT_LEN + s.len(),
+            _ => 1,
+        },
+    }
+}
+
 fn matches_format(format: ValueFormat, value: &Value) -> bool {
     matches!(
         (format, value),
@@ -445,10 +498,10 @@ fn encode_float(xor: u64, size: u32) -> Vec<u8> {
     b
 }
 
-/// Encodes samples into blocks of approximately the given size
+/// Encodes samples into blocks with a maximum size
 pub struct Writer {
     config: Config,
-    block_size: usize,
+    max_block_size: usize,
     repeat_metadata: bool,
     current: BlockEncoder,
     blocks: Vec<Vec<u8>>,
@@ -456,13 +509,16 @@ pub struct Writer {
 }
 
 impl Writer {
-    /// Creates a writer for blocks of approximately `block_size` bytes. The metadata is only
-    /// stored in the first block.
-    pub fn new(config: Config, block_size: usize) -> Result<Writer> {
+    /// Creates a writer for blocks with at most `max_block_size` bytes (without file framing).
+    /// The metadata is only stored in the first block.
+    ///
+    /// A block is finished as soon as the next sample is not guaranteed to fit into it (see
+    /// [`BlockEncoder::has_room`]), so blocks are usually a few bytes smaller than the maximum.
+    pub fn new(config: Config, max_block_size: usize) -> Result<Writer> {
         let current = BlockEncoder::new(&config, true)?;
         Ok(Writer {
             config,
-            block_size,
+            max_block_size,
             repeat_metadata: false,
             current,
             blocks: Vec::new(),
@@ -488,11 +544,16 @@ impl Writer {
                 self.finish_block()?;
             }
         }
+        if !self.current.has_room(time, values, self.max_block_size) {
+            if !self.current.is_empty() {
+                self.finish_block()?;
+            }
+            if !self.current.has_room(time, values, self.max_block_size) {
+                return Err(Error::InvalidConfig("maximum block size too small for a sample"));
+            }
+        }
         self.current.push(time, values)?;
         self.last_time = Some(time);
-        if self.current.len() >= self.block_size {
-            self.finish_block()?;
-        }
         Ok(true)
     }
 
@@ -521,6 +582,27 @@ impl Writer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finish_len_is_exact() {
+        let config = Config::new(TimeUnit::Seconds(0), TimeZone::Unknown, ValueFormat::IntBase10(0))
+            .with_channels(2);
+        let mut enc = BlockEncoder::new(&config, true).unwrap();
+        let mut state = 1u64;
+        let mut t = 1000;
+        for i in 0..2000 {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let r = state >> 33;
+            t += if r.is_multiple_of(13) { 1 + r % 5 } else { 3 };
+            let value = |shift: u64| match (r >> shift) % 10 {
+                0 => Value::Missing,
+                1..=5 => Value::Int(i / 50),
+                _ => Value::Int(((r >> (shift + 4)) % 9) as i64 - 4 + i / 50),
+            };
+            enc.push(t, &[value(0), value(8)]).unwrap();
+            assert_eq!(enc.clone().finish().unwrap().len(), enc.finish_len(), "sample {i}");
+        }
+    }
 
     #[test]
     fn float_spec_example() {

@@ -38,6 +38,17 @@ pub fn write_tagged(out: &mut Vec<u8>, tag: u8, bits: u32, value: u64) {
     }
 }
 
+/// Number of bytes of a varint written with [`write_tagged`]
+pub fn tagged_len(bits: u32, value: u64) -> usize {
+    let mut len = 1;
+    let mut rest = value >> bits;
+    while rest != 0 {
+        len += 1;
+        rest >>= 7;
+    }
+    len
+}
+
 pub fn write_plain(out: &mut Vec<u8>, value: u64) {
     write_tagged(out, 0, PLAIN_BITS, value);
 }
@@ -106,6 +117,7 @@ mod tests {
             for value in [0, 1, 15, 16, 31, 32, 127, 128, 300, u32::MAX as u64, u64::MAX] {
                 let mut out = Vec::new();
                 write_tagged(&mut out, 0, bits, value);
+                assert_eq!(out.len(), tagged_len(bits, value));
                 let mut pos = 0;
                 assert_eq!(read_tagged(&out, &mut pos, bits).unwrap(), value);
                 assert_eq!(pos, out.len());

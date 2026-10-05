@@ -341,7 +341,8 @@ fn file_with_corrupted_block() {
 fn file_with_incomplete_last_block_in_erased_flash() {
     let (file, _) = test_file();
     let total_blocks = read_file(&file).unwrap().blocks.len();
-    let mut flash = file[..file.len() - 30].to_vec();
+    // remove CRC, end of block marker and a few bytes of data of the last block
+    let mut flash = file[..file.len() - 8].to_vec();
     flash.resize(flash.len() + 4096, 0xFF);
     let contents = read_file(&flash).unwrap();
     assert_eq!(contents.blocks.len(), total_blocks);
@@ -355,6 +356,39 @@ fn file_with_incomplete_last_block_in_erased_flash() {
     assert_eq!(contents.blocks.len(), total_blocks);
     assert!(contents.blocks.iter().all(|b| b.verified));
     assert_eq!(contents.skipped_bytes, 0);
+}
+
+#[test]
+fn maximum_block_size() {
+    let mut rng = Lcg(8);
+    for max in [64, 100, 256] {
+        let config = config(ValueFormat::IntBase10(0)).with_channels(3);
+        let mut writer = Writer::new(config, max).unwrap();
+        let mut samples = Vec::new();
+        let mut t = 0;
+        for _ in 0..3000 {
+            t += 1 + rng.range(2) as u64;
+            let values: Vec<Value> = (0..3)
+                .map(|_| match rng.range(10) {
+                    0 => Value::Missing,
+                    1..=4 => Value::Int(7),
+                    _ => Value::Int(rng.range(2001) - 1000),
+                })
+                .collect();
+            writer.push(t, &values).unwrap();
+            samples.push((t, values));
+        }
+        let blocks = writer.finish();
+        assert!(blocks.iter().all(|b| b.len() <= max), "block larger than {max} bytes");
+        let decoded: Vec<_> = blocks.iter().flat_map(|b| decode_block(b).unwrap().samples).collect();
+        assert_eq!(decoded.len(), samples.len());
+        for (d, (t, v)) in decoded.iter().zip(&samples) {
+            assert_eq!((d.time, &d.values), (*t, v));
+        }
+    }
+    // a sample that can't fit into an empty block is rejected
+    let mut writer = Writer::new(config(ValueFormat::IntBase10(0)), 20).unwrap();
+    assert!(writer.push(0, &[Value::Int(1)]).is_err());
 }
 
 #[test]
