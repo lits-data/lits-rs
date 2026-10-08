@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Reading of CSV files in the common format
 //!
 //! The first line contains the column names. The first column contains the timestamps as

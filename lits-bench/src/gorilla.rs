@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Size of a time series encoded with the Gorilla algorithm
 //!
 //! Only the number of bits is calculated, following the encoding described in the Gorilla

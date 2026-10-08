@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! IEEE CRC-32 (as used in Ethernet, ZIP and PNG)
 
 const TABLE: [u32; 256] = make_table();

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Conversion between CSV files and LiTS files
 //!
 //! The CSV format is described in `benchmark/README.md` of the LiTS repository: the first

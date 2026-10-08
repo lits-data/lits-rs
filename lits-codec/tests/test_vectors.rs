@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Test vectors for other implementations
 //!
 //! Each test vector contains the configuration of a time series, the input samples and the

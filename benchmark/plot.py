@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Creates a chart (SVG) from the benchmark results written by `lits-bench run --csv`."""
 
 import argparse

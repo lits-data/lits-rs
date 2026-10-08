@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Benchmark of the LiTS compression compared to other methods
 
 mod gorilla;

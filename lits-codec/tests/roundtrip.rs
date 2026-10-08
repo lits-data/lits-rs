@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 use lits_codec::{
     decode_block, ext, read_file, write_file, BlockEncoder, Config, Error, TimeUnit, TimeZone,
     Value, ValueFormat, Writer,

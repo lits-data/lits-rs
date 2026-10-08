@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! LiTS - Lightweight Time Series Format
 //!
 //! Reference implementation of the LiTS format.

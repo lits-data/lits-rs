@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Encodes a few samples into blocks, decodes a block and reads them from a file
 //!
 //!     cargo run --example basic

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Block header
 
 use crate::varint::{read_plain, write_plain};

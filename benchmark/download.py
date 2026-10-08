@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Downloads public datasets and converts them into the common benchmark CSV format.
 
 Local data files from the `data` directory of the repository are converted as well (they are

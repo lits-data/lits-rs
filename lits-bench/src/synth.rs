@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Generator for synthetic datasets in the common benchmark CSV format
 
 use std::f64::consts::PI;
