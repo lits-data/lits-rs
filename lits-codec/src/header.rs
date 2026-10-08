@@ -225,7 +225,8 @@ impl Header {
                     if p != value.len() {
                         return Err(Error::InvalidExtension);
                     }
-                    if channels == 0 || channels > MAX_CHANNELS as u64 {
+                    // a single channel is specified by omitting the extension
+                    if channels < 2 || channels > MAX_CHANNELS as u64 {
                         return Err(Error::InvalidChannelCount);
                     }
                     header.channels = channels as usize;
@@ -322,5 +323,15 @@ mod tests {
             Header::read(&data, &mut 0),
             Err(Error::UnknownCriticalExtension(0x41))
         );
+    }
+
+    #[test]
+    fn reject_invalid_channel_count() {
+        for n in [0, 1] {
+            let data = [0x20, 0x01, 0x40, 0x00, 0x40, 0x01, n, 0x00];
+            assert_eq!(Header::read(&data, &mut 0), Err(Error::InvalidChannelCount));
+        }
+        let data = [0x20, 0x01, 0x40, 0x00, 0x40, 0x01, 2, 0x00];
+        assert_eq!(Header::read(&data, &mut 0).unwrap().channels, 2);
     }
 }
