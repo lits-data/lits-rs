@@ -75,8 +75,9 @@ fn encode_series(
             if decimals > 32 {
                 return Err(format!("{name}: too many decimal places"));
             }
-            ValueFormat::IntBase10(-(decimals as i8))
+            int_format(decimals)
         }
+        Format::IntBase10(0) | Format::IntBase2(0) => ValueFormat::SInt(8),
         Format::IntBase10(exp) => ValueFormat::IntBase10(exp),
         Format::IntBase2(exp) => ValueFormat::IntBase2(exp),
         Format::Float => ValueFormat::Float,
@@ -99,6 +100,7 @@ fn encode_series(
             ValueFormat::IntBase10(exp) if exp <= 0 => {
                 Value::Int(ch.scaled(i, (-exp) as u32).unwrap_or(0))
             }
+            ValueFormat::SInt(_) => Value::Int(ch.scaled(i, 0).unwrap_or(0)),
             ValueFormat::IntBase10(_) | ValueFormat::IntBase2(_) => {
                 Value::Int((v / value_format.scale()).round() as i64)
             }
@@ -236,7 +238,9 @@ fn time_column_name(unit: TimeUnit, zone: TimeZone) -> Option<&'static str> {
 fn format_value(value: &Value, format: ValueFormat) -> Result<String, String> {
     Ok(match (value, format) {
         (Value::Int(v), ValueFormat::IntBase10(exp)) => format_decimal(*v, exp),
+        (Value::Int(v), ValueFormat::SInt(_)) => v.to_string(),
         (Value::Int(v), _) => (*v as f64 * format.scale()).to_string(),
+        (Value::UInt(v), _) => v.to_string(),
         (Value::Bool(b), _) => (*b as u8).to_string(),
         (Value::Float(f), _) => f.to_string(),
         (Value::Double(f), _) => f.to_string(),
@@ -324,5 +328,15 @@ mod tests {
         assert_eq!(format_decimal(-5, -2), "-0.05");
         assert_eq!(format_decimal(7, 2), "700");
         assert_eq!(format_decimal(0, 3), "0");
+    }
+}
+
+/// Value format for decimal numbers with the given number of decimal places (scaled integer,
+/// or i64 without decimal places)
+pub fn int_format(decimals: u32) -> ValueFormat {
+    if decimals == 0 {
+        ValueFormat::SInt(8)
+    } else {
+        ValueFormat::IntBase10(-(decimals as i8))
     }
 }

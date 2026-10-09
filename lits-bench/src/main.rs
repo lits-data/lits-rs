@@ -288,7 +288,7 @@ fn lits_int(ds: &Dataset, vector: bool, block_size: usize) -> Result<usize, Stri
         ds,
         vector,
         block_size,
-        |ch| ValueFormat::IntBase10(-(decimals(ch) as i8)),
+        |ch| lits_convert::int_format(decimals(ch)),
         |i, ch| {
             ds.channels[ch]
                 .scaled(i, decimals(ch))

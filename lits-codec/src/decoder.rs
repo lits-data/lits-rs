@@ -4,7 +4,7 @@
 
 use std::mem;
 
-use crate::header::{Header, ValueFormat};
+use crate::header::{sign_extend, Header, ValueFormat};
 use crate::varint::{read_tagged, unzigzag, INT_BITS, RLE_BITS, STR_BITS, TIME_BITS};
 use crate::{Error, Result, Value};
 
@@ -87,7 +87,11 @@ fn skip_value(data: &[u8], pos: &mut usize, format: ValueFormat) -> Result<u64> 
         return Err(Error::InvalidTag(b));
     }
     let slots = match format {
-        ValueFormat::IntBase2(_) | ValueFormat::IntBase10(_) | ValueFormat::Bool => {
+        ValueFormat::IntBase2(_)
+        | ValueFormat::IntBase10(_)
+        | ValueFormat::UInt(_)
+        | ValueFormat::SInt(_)
+        | ValueFormat::Bool => {
             if b == MISSING {
                 *pos += 1;
                 1
@@ -236,7 +240,11 @@ impl Decoder {
             return Err(Error::InvalidTag(b));
         }
         match self.format {
-            ValueFormat::IntBase2(_) | ValueFormat::IntBase10(_) | ValueFormat::Bool => {
+            ValueFormat::IntBase2(_)
+        | ValueFormat::IntBase10(_)
+        | ValueFormat::UInt(_)
+        | ValueFormat::SInt(_)
+        | ValueFormat::Bool => {
                 if b == MISSING {
                     *pos += 1;
                     self.channels[self.ch].missing = true;
@@ -328,6 +336,12 @@ impl Decoder {
     fn int(&mut self, delta: i64) -> Result<Value> {
         let ch = &mut self.channels[self.ch];
         ch.int = ch.int.wrapping_add(delta);
+        // fixed-width integers are calculated modulo 2^bits
+        match self.format {
+            ValueFormat::UInt(size) if size < 8 => ch.int &= (1 << (8 * size)) - 1,
+            ValueFormat::SInt(size) => ch.int = sign_extend(ch.int, 8 * size as u32),
+            _ => {}
+        }
         ch.missing = false;
         if self.format == ValueFormat::Bool && !(0..=1).contains(&ch.int) {
             return Err(Error::InvalidBool);
@@ -341,6 +355,8 @@ impl Decoder {
         match self.format {
             ValueFormat::IntBase2(_)
             | ValueFormat::IntBase10(_)
+            | ValueFormat::UInt(_)
+            | ValueFormat::SInt(_)
             | ValueFormat::Bool
             | ValueFormat::Bits(_)
                 if ch.missing =>
@@ -348,7 +364,10 @@ impl Decoder {
                 Value::Missing
             }
             ValueFormat::Bits(_) => Value::Bits(ch.bits),
-            ValueFormat::IntBase2(_) | ValueFormat::IntBase10(_) => Value::Int(ch.int),
+            ValueFormat::IntBase2(_) | ValueFormat::IntBase10(_) | ValueFormat::SInt(_) => {
+                Value::Int(ch.int)
+            }
+            ValueFormat::UInt(_) => Value::UInt(ch.int as u64),
             ValueFormat::Bool => Value::Bool(ch.int == 1),
             ValueFormat::Float => {
                 let f = f32::from_bits(ch.bits as u32);

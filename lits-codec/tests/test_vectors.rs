@@ -91,7 +91,7 @@ fn test_vectors() -> Vec<TestVector> {
     vectors.push(TestVector {
         name: "int-noise",
         description: "noisy integers (packed groups) with millisecond timestamps",
-        config: Config::new(TimeUnit::Seconds(3), TimeZone::Unknown, ValueFormat::IntBase10(0)),
+        config: Config::new(TimeUnit::Seconds(3), TimeZone::Unknown, ValueFormat::SInt(8)),
         max_block_size: 1024,
         repeat_metadata: false,
         samples: (0..500)
@@ -144,7 +144,7 @@ fn test_vectors() -> Vec<TestVector> {
     vectors.push(TestVector {
         name: "int-extreme",
         description: "extreme integers, duplicate timestamps, time going backwards and time jumps",
-        config: Config::new(TimeUnit::Seconds(9), TimeZone::Unknown, ValueFormat::IntBase10(0)),
+        config: Config::new(TimeUnit::Seconds(9), TimeZone::Unknown, ValueFormat::SInt(8)),
         max_block_size: 1024,
         repeat_metadata: false,
         samples,
@@ -259,7 +259,7 @@ fn test_vectors() -> Vec<TestVector> {
     vectors.push(TestVector {
         name: "month",
         description: "monthly aggregates (calendar unit)",
-        config: Config::new(TimeUnit::Month, TimeZone::Offset(4), ValueFormat::IntBase10(0)),
+        config: Config::new(TimeUnit::Month, TimeZone::Offset(4), ValueFormat::SInt(8)),
         max_block_size: 1024,
         repeat_metadata: false,
         samples: (0..120)
@@ -294,6 +294,40 @@ fn test_vectors() -> Vec<TestVector> {
                     _ => Value::Bits(flags),
                 };
                 (START + 60 * i, vec![value])
+            })
+            .collect(),
+    });
+
+    let mut rng = Lcg(32);
+    let mut counter = 0xFF00u64;
+    vectors.push(TestVector {
+        name: "uint",
+        description: "16-bit counter wrapping around at its maximum, with missing values",
+        config: Config::new(TimeUnit::Seconds(0), TimeZone::Unknown, ValueFormat::UInt(2)),
+        max_block_size: 1024,
+        repeat_metadata: false,
+        samples: (0..300)
+            .map(|i| {
+                counter = (counter + rng.range(20) as u64) & 0xFFFF;
+                let value = if rng.range(20) == 0 { Value::Missing } else { Value::UInt(counter) };
+                (START + 10 * i, vec![value])
+            })
+            .collect(),
+    });
+
+    let mut rng = Lcg(8);
+    let mut v = 100i64;
+    vectors.push(TestVector {
+        name: "sint",
+        description: "8-bit signed values wrapping between minimum and maximum, with missing values",
+        config: Config::new(TimeUnit::Seconds(0), TimeZone::Unknown, ValueFormat::SInt(1)),
+        max_block_size: 1024,
+        repeat_metadata: false,
+        samples: (0..300)
+            .map(|i| {
+                v = ((v + rng.range(21) - 5 + 128) & 0xFF) - 128;
+                let value = if rng.range(20) == 0 { Value::Missing } else { Value::Int(v) };
+                (START + 10 * i, vec![value])
             })
             .collect(),
     });
@@ -346,6 +380,7 @@ fn render(tv: &TestVector) -> Result<String> {
 fn format_value(value: &Value) -> String {
     match value {
         Value::Int(v) => v.to_string(),
+        Value::UInt(v) => v.to_string(),
         Value::Bool(b) => (*b as u8).to_string(),
         Value::Float(f) => format!("0x{:08x}", f.to_bits()),
         Value::Double(f) => format!("0x{:016x}", f.to_bits()),

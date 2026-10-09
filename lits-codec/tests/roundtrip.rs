@@ -43,7 +43,7 @@ fn roundtrip(config: &Config, samples: &[(u64, Vec<Value>)]) -> Vec<u8> {
 #[test]
 fn spec_example_packed_group() {
     let block = [
-        0x20, 0x80, 0x40, 0x00, // header: seconds, relative, integer, StartTime 0
+        0x20, 0x80, 0x07, 0x00, // header: seconds, relative, i64, StartTime 0
         0x01, // t = 0: value 0
         0x42, // t = 1: interval changed by +1, value unchanged
         0b1100_0010, 0b0000_1100, 0b0011_1100, 0b1001_0101, // packed group
@@ -58,7 +58,7 @@ fn spec_example_packed_group() {
 #[test]
 fn spec_example_vectors() {
     let block = [
-        0x20, 0x81, 0x40, 0x00, // header with extensions
+        0x20, 0x81, 0x07, 0x00, // header with extensions
         0x40, 0x01, 0x03, 0x00, // 3 channels, end of extensions
         0x03, // t = 0: x, y, z unchanged (0)
         0x42, 0x02, // t = 1: interval +1, x, y, z unchanged
@@ -126,7 +126,7 @@ fn missing_value_followed_by_same_value() {
         (3, vec![Value::Int(5)]),
         (4, vec![Value::Int(5)]),
     ];
-    let block = roundtrip(&config(ValueFormat::IntBase10(0)), &samples);
+    let block = roundtrip(&config(ValueFormat::SInt(8)), &samples);
     // value 5, interval +1 with missing value, still missing, delta 0 (valid again), unchanged
     assert_eq!(&block[4..], [0x8A, 0x62, 0xFF, 0x01, 0x80, 0x01]);
 }
@@ -134,7 +134,7 @@ fn missing_value_followed_by_same_value() {
 #[test]
 fn delta_zero_for_valid_value_is_accepted() {
     // value 5, interval +1, delta 0 (equivalent to RLE 1), RLE 1
-    let block = [0x20, 0x80, 0x40, 0x00, 0x8A, 0x42, 0x80, 0x01];
+    let block = [0x20, 0x80, 0x07, 0x00, 0x8A, 0x42, 0x80, 0x01];
     let decoded = decode_block(&block).unwrap();
     let values: Vec<_> = decoded.samples.iter().map(|s| s.values[0].clone()).collect();
     assert_eq!(values, [5, 5, 5, 5].map(Value::Int));
@@ -148,7 +148,7 @@ fn extreme_integers() {
         .enumerate()
         .map(|(i, v)| (i as u64, vec![Value::Int(*v)]))
         .collect();
-    roundtrip(&config(ValueFormat::IntBase10(0)), &samples);
+    roundtrip(&config(ValueFormat::SInt(8)), &samples);
 }
 
 #[test]
@@ -169,7 +169,7 @@ fn booleans() {
 
 #[test]
 fn invalid_boolean_is_rejected() {
-    let block = [0x20, 0x80, 0x0B, 0x00, 0x84];
+    let block = [0x20, 0x80, 0x0C, 0x00, 0x84];
     assert_eq!(decode_block(&block), Err(Error::InvalidBool));
 }
 
@@ -200,6 +200,58 @@ fn floats_and_doubles() {
         })
         .collect();
     roundtrip(&config(ValueFormat::Double), &doubles);
+}
+
+#[test]
+fn fixed_width_integers() {
+    let mut rng = Lcg(7);
+    for size in [1u8, 2, 4, 8] {
+        let bits = 8 * size as u32;
+        let mask = if size == 8 { u64::MAX } else { (1 << bits) - 1 };
+        // counter which wraps around at its maximum value
+        let mut counter = mask - 50;
+        let samples: Vec<_> = (0..300)
+            .map(|i| {
+                counter = counter.wrapping_add(rng.range(5) as u64) & mask;
+                let value = if rng.range(10) == 0 { Value::Missing } else { Value::UInt(counter) };
+                (i, vec![value])
+            })
+            .collect();
+        roundtrip(&config(ValueFormat::UInt(size)), &samples);
+    }
+    for size in [1u8, 2, 4] {
+        let bits = 8 * size as u32;
+        let (min, max) = (-(1i64 << (bits - 1)), (1i64 << (bits - 1)) - 1);
+        let samples: Vec<_> = (0..300)
+            .map(|i| {
+                let value = match rng.range(10) {
+                    0 => Value::Missing,
+                    1 => Value::Int(min),
+                    2 => Value::Int(max),
+                    _ => Value::Int(rng.range(201) - 100),
+                };
+                (i, vec![value])
+            })
+            .collect();
+        roundtrip(&config(ValueFormat::SInt(size)), &samples);
+    }
+}
+
+#[test]
+fn wrapping_counter_has_small_delta() {
+    let samples = vec![(0, vec![Value::UInt(65534)]), (1, vec![Value::UInt(2)])];
+    let block = roundtrip(&config(ValueFormat::UInt(2)), &samples);
+    // interval changed by +1, and the wrap from 65534 to 2 is stored as delta +4 (zig-zag 8)
+    assert_eq!(block[block.len() - 2..], [0x62, 0x88]);
+}
+
+#[test]
+fn fixed_width_integer_out_of_range_is_rejected() {
+    let mut enc = BlockEncoder::new(&config(ValueFormat::UInt(1)), false).unwrap();
+    assert_eq!(enc.push(0, &[Value::UInt(256)]), Err(Error::TypeMismatch));
+    let mut enc = BlockEncoder::new(&config(ValueFormat::SInt(1)), false).unwrap();
+    assert_eq!(enc.push(0, &[Value::Int(128)]), Err(Error::TypeMismatch));
+    assert_eq!(enc.push(0, &[Value::Int(-129)]), Err(Error::TypeMismatch));
 }
 
 #[test]
@@ -248,10 +300,10 @@ fn bit_field_out_of_range_is_rejected() {
 #[test]
 fn invalid_xor_encoding_is_rejected() {
     // 16-bit field: 1 leading and 1 trailing zero byte leave no remaining byte
-    let block = [0x20, 0x80, 0x02, 0x00, 0x91];
+    let block = [0x20, 0x80, 0x09, 0x00, 0x91];
     assert_eq!(decode_block(&block), Err(Error::InvalidFloat));
     // 8-bit field: 2 trailing zero bytes are more than the size
-    let block = [0x20, 0x80, 0x01, 0x00, 0x82];
+    let block = [0x20, 0x80, 0x08, 0x00, 0x82];
     assert_eq!(decode_block(&block), Err(Error::InvalidFloat));
 }
 
@@ -305,7 +357,7 @@ fn vectors() {
 
 #[test]
 fn duplicate_and_decreasing_timestamps() {
-    let config = config(ValueFormat::IntBase10(0));
+    let config = config(ValueFormat::SInt(8));
     let mut enc = BlockEncoder::new(&config, false).unwrap();
     assert!(enc.push(10, &[Value::Int(1)]).unwrap());
     assert!(!enc.push(10, &[Value::Int(2)]).unwrap());
@@ -323,7 +375,7 @@ fn duplicate_and_decreasing_timestamps() {
 
 #[test]
 fn timestamps_too_far_after_start() {
-    let config = config(ValueFormat::IntBase10(0));
+    let config = config(ValueFormat::SInt(8));
     let far = 1 << 63;
     let mut enc = BlockEncoder::new(&config, false).unwrap();
     enc.push(0, &[Value::Int(0)]).unwrap();
@@ -417,7 +469,7 @@ fn file_with_incomplete_last_block_in_erased_flash() {
 fn maximum_block_size() {
     let mut rng = Lcg(8);
     for max in [64, 100, 256] {
-        let config = config(ValueFormat::IntBase10(0)).with_channels(3);
+        let config = config(ValueFormat::SInt(8)).with_channels(3);
         let mut writer = Writer::new(config, max).unwrap();
         let mut samples = Vec::new();
         let mut t = 0;
@@ -442,7 +494,7 @@ fn maximum_block_size() {
         }
     }
     // a sample that can't fit into an empty block is rejected
-    let mut writer = Writer::new(config(ValueFormat::IntBase10(0)), 20).unwrap();
+    let mut writer = Writer::new(config(ValueFormat::SInt(8)), 20).unwrap();
     assert!(writer.push(0, &[Value::Int(1)]).is_err());
 }
 

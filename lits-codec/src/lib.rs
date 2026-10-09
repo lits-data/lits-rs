@@ -39,6 +39,8 @@ pub enum Value {
     /// Scaled integer (multiply with the scaling factor of the value format to get the actual
     /// value)
     Int(i64),
+    /// Unsigned integer (`UInt` value formats)
+    UInt(u64),
     Bool(bool),
     Float(f32),
     Double(f64),

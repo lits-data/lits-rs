@@ -80,10 +80,14 @@ impl TimeZone {
 /// Value format incl. scaling factor for integers
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ValueFormat {
-    /// Integer with scaling factor 2^exp (exp = -64 to 63)
+    /// Scaled integer with scaling factor 2^exp (exp = -64 to 63, but not 0)
     IntBase2(i8),
-    /// Integer with scaling factor 10^exp (exp = -32 to 31)
+    /// Scaled integer with scaling factor 10^exp (exp = -32 to 31, but not 0)
     IntBase10(i8),
+    /// Unsigned integer with the given size in bytes (1, 2, 4 or 8), without scaling
+    UInt(u8),
+    /// Signed integer with the given size in bytes (1, 2, 4 or 8), without scaling
+    SInt(u8),
     Bool,
     Utf8String,
     Float,
@@ -97,26 +101,33 @@ impl ValueFormat {
         match self {
             ValueFormat::IntBase2(exp) => 0x80 | (exp as u8 & 0x7F),
             ValueFormat::IntBase10(exp) => 0x40 | (exp as u8 & 0x3F),
-            ValueFormat::Bool => 0x0B,
-            ValueFormat::Utf8String => 0x0C,
-            ValueFormat::Double => 0x0D,
-            ValueFormat::Float => 0x0F,
-            ValueFormat::Bits(size) => size,
+            ValueFormat::UInt(size) => size.trailing_zeros() as u8,
+            ValueFormat::SInt(size) => 0x04 + size.trailing_zeros() as u8,
+            ValueFormat::Bits(size) => 0x08 + size.trailing_zeros() as u8,
+            ValueFormat::Bool => 0x0C,
+            ValueFormat::Float => 0x0E,
+            ValueFormat::Double => 0x0F,
+            ValueFormat::Utf8String => 0x10,
         }
     }
 
     pub fn from_code(code: u8) -> Result<ValueFormat> {
-        if code & 0x80 != 0 {
+        if code == 0x40 || code == 0x80 {
+            // exponent 0 (integers without scaling are stored as fixed-width integers)
+            Err(Error::InvalidValueFormat(code))
+        } else if code & 0x80 != 0 {
             Ok(ValueFormat::IntBase2(((code << 1) as i8) >> 1))
         } else if code & 0x40 != 0 {
             Ok(ValueFormat::IntBase10(((code << 2) as i8) >> 2))
         } else {
             match code {
-                0x0B => Ok(ValueFormat::Bool),
-                0x0C => Ok(ValueFormat::Utf8String),
-                0x0D => Ok(ValueFormat::Double),
-                0x0F => Ok(ValueFormat::Float),
-                0x01 | 0x02 | 0x04 | 0x08 => Ok(ValueFormat::Bits(code)),
+                0x00..=0x03 => Ok(ValueFormat::UInt(1 << code)),
+                0x04..=0x07 => Ok(ValueFormat::SInt(1 << (code - 0x04))),
+                0x08..=0x0B => Ok(ValueFormat::Bits(1 << (code - 0x08))),
+                0x0C => Ok(ValueFormat::Bool),
+                0x0E => Ok(ValueFormat::Float),
+                0x0F => Ok(ValueFormat::Double),
+                0x10 => Ok(ValueFormat::Utf8String),
                 _ => Err(Error::InvalidValueFormat(code)),
             }
         }
@@ -130,6 +141,20 @@ impl ValueFormat {
             _ => 1.0,
         }
     }
+
+    /// Number of bits of fixed-width integers (64 for all other integer formats)
+    pub(crate) fn int_bits(self) -> u32 {
+        match self {
+            ValueFormat::UInt(size) | ValueFormat::SInt(size) => 8 * size as u32,
+            _ => 64,
+        }
+    }
+}
+
+/// Sign-extends the lower `bits` bits of `x`
+pub(crate) fn sign_extend(x: i64, bits: u32) -> i64 {
+    let shift = 64 - bits;
+    (x << shift) >> shift
 }
 
 /// Header extension types
@@ -269,7 +294,8 @@ mod tests {
     fn value_format_codes() {
         assert_eq!(ValueFormat::IntBase10(-1).code(), 0x7F);
         assert_eq!(ValueFormat::IntBase2(-4).code(), 0xFC);
-        assert_eq!(ValueFormat::IntBase10(0).code(), 0x40);
+        assert!(ValueFormat::from_code(0x40).is_err());
+        assert!(ValueFormat::from_code(0x80).is_err());
         for fmt in [
             ValueFormat::IntBase2(-64),
             ValueFormat::IntBase2(63),
@@ -283,11 +309,19 @@ mod tests {
             ValueFormat::Bits(2),
             ValueFormat::Bits(4),
             ValueFormat::Bits(8),
+            ValueFormat::UInt(1),
+            ValueFormat::UInt(8),
+            ValueFormat::SInt(1),
+            ValueFormat::SInt(4),
+            ValueFormat::SInt(8),
         ] {
             assert_eq!(ValueFormat::from_code(fmt.code()), Ok(fmt));
         }
-        assert!(ValueFormat::from_code(0x00).is_err());
-        for code in [0x03, 0x05, 0x0A, 0x0E, 0x10, 0x3F] {
+        assert_eq!(ValueFormat::UInt(1).code(), 0x00);
+        assert_eq!(ValueFormat::SInt(8).code(), 0x07);
+        assert_eq!(ValueFormat::Bits(8).code(), 0x0B);
+        assert_eq!(ValueFormat::Utf8String.code(), 0x10);
+        for code in [0x0D, 0x11, 0x3F] {
             assert!(ValueFormat::from_code(code).is_err());
         }
     }
@@ -330,7 +364,7 @@ mod tests {
 
     #[test]
     fn reject_unknown_critical_extension() {
-        let data = [0x20, 0x01, 0x40, 0x00, 0x41, 0x00, 0x00];
+        let data = [0x20, 0x01, 0x07, 0x00, 0x41, 0x00, 0x00];
         assert_eq!(
             Header::read(&data, &mut 0),
             Err(Error::UnknownCriticalExtension(0x41))
@@ -340,10 +374,10 @@ mod tests {
     #[test]
     fn reject_invalid_channel_count() {
         for n in [0, 1] {
-            let data = [0x20, 0x01, 0x40, 0x00, 0x40, 0x01, n, 0x00];
+            let data = [0x20, 0x01, 0x07, 0x00, 0x40, 0x01, n, 0x00];
             assert_eq!(Header::read(&data, &mut 0), Err(Error::InvalidChannelCount));
         }
-        let data = [0x20, 0x01, 0x40, 0x00, 0x40, 0x01, 2, 0x00];
+        let data = [0x20, 0x01, 0x07, 0x00, 0x40, 0x01, 2, 0x00];
         assert_eq!(Header::read(&data, &mut 0).unwrap().channels, 2);
     }
 }

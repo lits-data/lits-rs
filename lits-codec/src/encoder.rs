@@ -5,7 +5,7 @@
 use std::collections::VecDeque;
 use std::mem;
 
-use crate::header::{ext, Extension, Header, TimeUnit, TimeZone, ValueFormat};
+use crate::header::{ext, sign_extend, Extension, Header, TimeUnit, TimeZone, ValueFormat};
 use crate::varint::{tagged_len, write_tagged, zigzag, INT_BITS, RLE_BITS, STR_BITS, TIME_BITS};
 use crate::{Error, Result, Value, MAX_CHANNELS};
 
@@ -73,14 +73,16 @@ impl Config {
             }
         }
         match self.value_format {
-            ValueFormat::IntBase2(exp) if !(-64..=63).contains(&exp) => {
-                return Err(Error::InvalidConfig("base-2 exponent out of range"));
+            ValueFormat::IntBase2(exp) if !(-64..=63).contains(&exp) || exp == 0 => {
+                return Err(Error::InvalidConfig("base-2 exponent out of range or 0"));
             }
-            ValueFormat::IntBase10(exp) if !(-32..=31).contains(&exp) => {
-                return Err(Error::InvalidConfig("base-10 exponent out of range"));
+            ValueFormat::IntBase10(exp) if !(-32..=31).contains(&exp) || exp == 0 => {
+                return Err(Error::InvalidConfig("base-10 exponent out of range or 0"));
             }
-            ValueFormat::Bits(size) if ![1, 2, 4, 8].contains(&size) => {
-                return Err(Error::InvalidConfig("bit field size must be 1, 2, 4 or 8 bytes"));
+            ValueFormat::Bits(size) | ValueFormat::UInt(size) | ValueFormat::SInt(size)
+                if ![1, 2, 4, 8].contains(&size) =>
+            {
+                return Err(Error::InvalidConfig("size must be 1, 2, 4 or 8 bytes"));
             }
             _ => {}
         }
@@ -284,9 +286,14 @@ impl BlockEncoder {
     fn make_slot(&mut self, channel: usize, value: &Value, dd: i64) -> Slot {
         let ch = &mut self.channels[channel];
         let (kind, delta) = match self.header.value_format {
-            ValueFormat::IntBase2(_) | ValueFormat::IntBase10(_) | ValueFormat::Bool => {
+            ValueFormat::IntBase2(_)
+            | ValueFormat::IntBase10(_)
+            | ValueFormat::UInt(_)
+            | ValueFormat::SInt(_)
+            | ValueFormat::Bool => {
                 let v = match value {
                     Value::Int(v) => Some(*v),
+                    Value::UInt(v) => Some(*v as i64),
                     Value::Bool(b) => Some(*b as i64),
                     _ => None,
                 };
@@ -297,7 +304,9 @@ impl BlockEncoder {
                         (Kind::Changed(vec![MISSING]), None)
                     }
                     Some(v) => {
-                        let delta = v.wrapping_sub(ch.int);
+                        // modulo 2^bits, so that wrapping fixed-width integers give small deltas
+                        let delta =
+                            sign_extend(v.wrapping_sub(ch.int), self.header.value_format.int_bits());
                         let kind = if delta == 0 && !ch.missing {
                             Kind::Unchanged
                         } else {
@@ -487,7 +496,11 @@ const MAX_VARINT_LEN: usize = 10;
 /// Maximum number of bytes needed to store a value
 fn max_value_len(format: ValueFormat, value: &Value) -> usize {
     match format {
-        ValueFormat::IntBase2(_) | ValueFormat::IntBase10(_) | ValueFormat::Bool => MAX_VARINT_LEN,
+        ValueFormat::IntBase2(_)
+        | ValueFormat::IntBase10(_)
+        | ValueFormat::UInt(_)
+        | ValueFormat::SInt(_)
+        | ValueFormat::Bool => MAX_VARINT_LEN,
         ValueFormat::Float => 1 + 4,
         ValueFormat::Double => 1 + 8,
         ValueFormat::Bits(size) => 1 + size as usize,
@@ -507,8 +520,13 @@ fn matches_format(format: ValueFormat, value: &Value) -> bool {
             | (ValueFormat::Float, Value::Float(_))
             | (ValueFormat::Double, Value::Double(_))
             | (ValueFormat::Utf8String, Value::Str(_))
-    ) || matches!((format, value), (ValueFormat::Bits(size), Value::Bits(v))
-        if size >= 8 || v >> (8 * size) == 0)
+    ) || match (format, value) {
+        (ValueFormat::Bits(size), Value::Bits(v)) | (ValueFormat::UInt(size), Value::UInt(v)) => {
+            size >= 8 || v >> (8 * size) == 0
+        }
+        (ValueFormat::SInt(size), Value::Int(v)) => sign_extend(*v, 8 * size as u32) == *v,
+        _ => false,
+    }
 }
 
 /// Encodes the XOR of two values with `size` bytes (floats or bit fields)
@@ -615,7 +633,7 @@ mod tests {
 
     #[test]
     fn finish_len_is_exact() {
-        let config = Config::new(TimeUnit::Seconds(0), TimeZone::Unknown, ValueFormat::IntBase10(0))
+        let config = Config::new(TimeUnit::Seconds(0), TimeZone::Unknown, ValueFormat::SInt(8))
             .with_channels(2);
         let mut enc = BlockEncoder::new(&config, true).unwrap();
         let mut state = 1u64;
@@ -646,7 +664,7 @@ mod tests {
 
     #[test]
     fn rle_and_time_tags() {
-        let config = Config::new(TimeUnit::Seconds(0), TimeZone::Relative, ValueFormat::IntBase10(0));
+        let config = Config::new(TimeUnit::Seconds(0), TimeZone::Relative, ValueFormat::SInt(8));
         let mut enc = BlockEncoder::new(&config, false).unwrap();
         for t in 0..5 {
             enc.push(100 + t * 10, &[Value::Int(0)]).unwrap();
@@ -658,7 +676,7 @@ mod tests {
             [
                 0x20,       // version 1, seconds
                 0x80,       // relative time, no extensions
-                0x40,       // integer, exponent 0
+                0x07,       // i64
                 100,        // StartTime
                 0x01,       // first sample unchanged
                 0x54, 0x01, // interval changed by +10
