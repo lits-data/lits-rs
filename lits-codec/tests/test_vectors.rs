@@ -270,6 +270,34 @@ fn test_vectors() -> Vec<TestVector> {
             .collect(),
     });
 
+    // separate generator, so that the previous vectors are not affected
+    let mut rng = Lcg(16);
+    let mut flags = 0u64;
+    vectors.push(TestVector {
+        name: "bits",
+        description: "16-bit error flags with single and multiple bit changes and missing values",
+        config: Config::new(TimeUnit::Seconds(0), TimeZone::Unknown, ValueFormat::Bits(2)),
+        max_block_size: 1024,
+        repeat_metadata: false,
+        samples: (0..300)
+            .map(|i| {
+                let value = match rng.range(20) {
+                    0 => Value::Missing,
+                    1..=2 => {
+                        flags ^= 1 << rng.range(16);
+                        Value::Bits(flags)
+                    }
+                    3 => {
+                        flags = rng.next() & 0xFFFF;
+                        Value::Bits(flags)
+                    }
+                    _ => Value::Bits(flags),
+                };
+                (START + 60 * i, vec![value])
+            })
+            .collect(),
+    });
+
     vectors
 }
 
@@ -321,6 +349,7 @@ fn format_value(value: &Value) -> String {
         Value::Bool(b) => (*b as u8).to_string(),
         Value::Float(f) => format!("0x{:08x}", f.to_bits()),
         Value::Double(f) => format!("0x{:016x}", f.to_bits()),
+        Value::Bits(v) => format!("0x{v:x}"),
         Value::Str(s) => hex(s.as_bytes()),
         Value::Missing => "-".into(),
     }

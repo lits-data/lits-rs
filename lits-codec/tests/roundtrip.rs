@@ -203,6 +203,59 @@ fn floats_and_doubles() {
 }
 
 #[test]
+fn bit_fields() {
+    for size in [1u8, 2, 4, 8] {
+        let mask = if size == 8 { u64::MAX } else { (1 << (8 * size)) - 1 };
+        let mut rng = Lcg(size.into());
+        let mut flags = 0u64;
+        let samples: Vec<_> = (0..300)
+            .map(|i| {
+                let value = match rng.range(10) {
+                    0 => Value::Missing,
+                    1..=2 => {
+                        // toggle a single flag
+                        flags ^= 1 << rng.range(8 * size as u64);
+                        Value::Bits(flags)
+                    }
+                    3 => Value::Bits(rng.next() & mask),
+                    _ => Value::Bits(flags),
+                };
+                (i, vec![value])
+            })
+            .collect();
+        roundtrip(&config(ValueFormat::Bits(size)), &samples);
+    }
+}
+
+#[test]
+fn bit_field_after_missing_value() {
+    let samples: Vec<_> = [Value::Bits(5), Value::Missing, Value::Bits(5), Value::Bits(5)]
+        .into_iter()
+        .enumerate()
+        .map(|(i, v)| (i as u64, vec![v]))
+        .collect();
+    let block = roundtrip(&config(ValueFormat::Bits(2)), &samples);
+    // value 5, interval changed and missing, XOR of 0 (no remaining bytes), repetition 1
+    assert_eq!(block[block.len() - 6..], [0x90, 0x05, 0x62, 0xFF, 0x82, 0x01]);
+}
+
+#[test]
+fn bit_field_out_of_range_is_rejected() {
+    let mut enc = BlockEncoder::new(&config(ValueFormat::Bits(1)), false).unwrap();
+    assert_eq!(enc.push(0, &[Value::Bits(0x100)]), Err(Error::TypeMismatch));
+}
+
+#[test]
+fn invalid_xor_encoding_is_rejected() {
+    // 16-bit field: 1 leading and 1 trailing zero byte leave no remaining byte
+    let block = [0x20, 0x80, 0x02, 0x00, 0x91];
+    assert_eq!(decode_block(&block), Err(Error::InvalidFloat));
+    // 8-bit field: 2 trailing zero bytes are more than the size
+    let block = [0x20, 0x80, 0x01, 0x00, 0x82];
+    assert_eq!(decode_block(&block), Err(Error::InvalidFloat));
+}
+
+#[test]
 fn strings() {
     let words = ["v1.0.0", "v1.0.1", "", "abc", "äöü €"];
     let mut rng = Lcg(5);

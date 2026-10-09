@@ -99,13 +99,13 @@ fn skip_value(data: &[u8], pos: &mut usize, format: ValueFormat) -> Result<u64> 
                 1
             }
         }
-        ValueFormat::Float | ValueFormat::Double => {
-            let size = float_size(format);
-            let (leading, trailing) = ((b >> 4) & 0x07, b & 0x0F);
-            if leading + trailing >= size {
-                return Err(Error::InvalidFloat);
-            }
-            *pos += 1 + (size - leading - trailing) as usize;
+        ValueFormat::Bits(_) if b == MISSING => {
+            *pos += 1;
+            1
+        }
+        ValueFormat::Float | ValueFormat::Double | ValueFormat::Bits(_) => {
+            let (leading, trailing) = xor_lengths(b, xor_size(format))?;
+            *pos += 1 + (xor_size(format) - leading - trailing) as usize;
             1
         }
         ValueFormat::Utf8String => {
@@ -122,12 +122,24 @@ fn skip_value(data: &[u8], pos: &mut usize, format: ValueFormat) -> Result<u64> 
     Ok(slots)
 }
 
-fn float_size(format: ValueFormat) -> u8 {
-    if format == ValueFormat::Float {
-        4
-    } else {
-        8
+/// Size in bytes of a value with XOR encoding
+fn xor_size(format: ValueFormat) -> u8 {
+    match format {
+        ValueFormat::Float => 4,
+        ValueFormat::Bits(size) => size,
+        _ => 8,
     }
+}
+
+/// Returns the number of leading and trailing zero bytes from the first byte of an XOR'ed value
+/// with `size` bytes
+fn xor_lengths(b: u8, size: u8) -> Result<(u8, u8)> {
+    let (leading, trailing) = ((b >> 4) & 0x07, b & 0x0F);
+    // no remaining bytes are only allowed as `leading = 0, trailing = size` (XOR of 0)
+    if leading + trailing > size || (leading + trailing == size && leading != 0) {
+        return Err(Error::InvalidFloat);
+    }
+    Ok((leading, trailing))
 }
 
 /// Decoding state of a channel
@@ -237,12 +249,14 @@ impl Decoder {
                     self.slot(dd, value)
                 }
             }
-            ValueFormat::Float | ValueFormat::Double => {
-                let size = float_size(self.format);
-                let (leading, trailing) = ((b >> 4) & 0x07, b & 0x0F);
-                if leading + trailing >= size {
-                    return Err(Error::InvalidFloat);
-                }
+            ValueFormat::Bits(_) if b == MISSING => {
+                *pos += 1;
+                self.channels[self.ch].missing = true;
+                self.slot(dd, Value::Missing)
+            }
+            ValueFormat::Float | ValueFormat::Double | ValueFormat::Bits(_) => {
+                let size = xor_size(self.format);
+                let (leading, trailing) = xor_lengths(b, size)?;
                 let n = (size - leading - trailing) as usize;
                 let bytes = data.get(*pos + 1..*pos + 1 + n).ok_or(Error::UnexpectedEnd)?;
                 *pos += 1 + n;
@@ -250,7 +264,11 @@ impl Decoder {
                 for (i, &byte) in bytes.iter().enumerate() {
                     xor |= (byte as u64) << (8 * i);
                 }
-                self.channels[self.ch].bits ^= xor << (8 * trailing);
+                let ch = &mut self.channels[self.ch];
+                if trailing < 8 {
+                    ch.bits ^= xor << (8 * trailing);
+                }
+                ch.missing = false;
                 let value = self.unchanged();
                 self.slot(dd, value)
             }
@@ -321,11 +339,15 @@ impl Decoder {
     fn unchanged(&self) -> Value {
         let ch = &self.channels[self.ch];
         match self.format {
-            ValueFormat::IntBase2(_) | ValueFormat::IntBase10(_) | ValueFormat::Bool
+            ValueFormat::IntBase2(_)
+            | ValueFormat::IntBase10(_)
+            | ValueFormat::Bool
+            | ValueFormat::Bits(_)
                 if ch.missing =>
             {
                 Value::Missing
             }
+            ValueFormat::Bits(_) => Value::Bits(ch.bits),
             ValueFormat::IntBase2(_) | ValueFormat::IntBase10(_) => Value::Int(ch.int),
             ValueFormat::Bool => Value::Bool(ch.int == 1),
             ValueFormat::Float => {

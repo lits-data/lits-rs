@@ -79,6 +79,9 @@ impl Config {
             ValueFormat::IntBase10(exp) if !(-32..=31).contains(&exp) => {
                 return Err(Error::InvalidConfig("base-10 exponent out of range"));
             }
+            ValueFormat::Bits(size) if ![1, 2, 4, 8].contains(&size) => {
+                return Err(Error::InvalidConfig("bit field size must be 1, 2, 4 or 8 bytes"));
+            }
             _ => {}
         }
         if self.channels == 0 || self.channels > MAX_CHANNELS {
@@ -323,9 +326,28 @@ impl BlockEncoder {
                 if xor == 0 {
                     (Kind::Unchanged, None)
                 } else {
-                    (Kind::Changed(encode_float(xor, size)), None)
+                    (Kind::Changed(encode_xor(xor, size)), None)
                 }
             }
+            ValueFormat::Bits(size) => match value {
+                Value::Bits(bits) => {
+                    let xor = bits ^ ch.bits;
+                    // an XOR of 0 after a missing value is stored explicitly
+                    let kind = if xor == 0 && !ch.missing {
+                        Kind::Unchanged
+                    } else {
+                        Kind::Changed(encode_xor(xor, size.into()))
+                    };
+                    ch.bits = *bits;
+                    ch.missing = false;
+                    (kind, None)
+                }
+                _ if ch.missing => (Kind::Unchanged, None),
+                _ => {
+                    ch.missing = true;
+                    (Kind::Changed(vec![MISSING]), None)
+                }
+            },
             ValueFormat::Utf8String => {
                 let s = match value {
                     Value::Str(s) => s.as_bytes(),
@@ -468,6 +490,7 @@ fn max_value_len(format: ValueFormat, value: &Value) -> usize {
         ValueFormat::IntBase2(_) | ValueFormat::IntBase10(_) | ValueFormat::Bool => MAX_VARINT_LEN,
         ValueFormat::Float => 1 + 4,
         ValueFormat::Double => 1 + 8,
+        ValueFormat::Bits(size) => 1 + size as usize,
         ValueFormat::Utf8String => match value {
             Value::Str(s) => MAX_VARINT_LEN + s.len(),
             _ => 1,
@@ -484,11 +507,16 @@ fn matches_format(format: ValueFormat, value: &Value) -> bool {
             | (ValueFormat::Float, Value::Float(_))
             | (ValueFormat::Double, Value::Double(_))
             | (ValueFormat::Utf8String, Value::Str(_))
-    )
+    ) || matches!((format, value), (ValueFormat::Bits(size), Value::Bits(v))
+        if size >= 8 || v >> (8 * size) == 0)
 }
 
-/// Encodes the XOR of two floats with `size` bytes (must be non-zero)
-fn encode_float(xor: u64, size: u32) -> Vec<u8> {
+/// Encodes the XOR of two values with `size` bytes (floats or bit fields)
+fn encode_xor(xor: u64, size: u32) -> Vec<u8> {
+    if xor == 0 {
+        // no remaining bytes, only used for bit fields after a missing value
+        return vec![0x80 | size as u8];
+    }
     let leading = (xor.leading_zeros() - (64 - 8 * size)) / 8;
     let trailing = xor.trailing_zeros() / 8;
     let mut b = vec![0x80 | (leading << 4) as u8 | trailing as u8];
@@ -607,9 +635,13 @@ mod tests {
     }
 
     #[test]
-    fn float_spec_example() {
-        assert_eq!(encode_float(0x0012_3400, 4), [0b1001_0001, 0x34, 0x12]);
-        assert_eq!(encode_float(0x8000_0000_0000_0001, 8)[0], 0x80);
+    fn xor_encoding() {
+        assert_eq!(encode_xor(0x0012_3400, 4), [0b1001_0001, 0x34, 0x12]);
+        assert_eq!(encode_xor(0x8000_0000_0000_0001, 8)[0], 0x80);
+        // single bit of a 16-bit field
+        assert_eq!(encode_xor(0x1000, 2), [0b1000_0001, 0x10]);
+        // XOR of 0 (no remaining bytes)
+        assert_eq!(encode_xor(0, 2), [0x82]);
     }
 
     #[test]

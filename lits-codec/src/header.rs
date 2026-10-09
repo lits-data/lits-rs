@@ -88,6 +88,8 @@ pub enum ValueFormat {
     Utf8String,
     Float,
     Double,
+    /// Bit field with the given size in bytes (1, 2, 4 or 8), encoded with XOR
+    Bits(u8),
 }
 
 impl ValueFormat {
@@ -99,6 +101,7 @@ impl ValueFormat {
             ValueFormat::Utf8String => 0x0C,
             ValueFormat::Double => 0x0D,
             ValueFormat::Float => 0x0F,
+            ValueFormat::Bits(size) => size,
         }
     }
 
@@ -113,6 +116,7 @@ impl ValueFormat {
                 0x0C => Ok(ValueFormat::Utf8String),
                 0x0D => Ok(ValueFormat::Double),
                 0x0F => Ok(ValueFormat::Float),
+                0x01 | 0x02 | 0x04 | 0x08 => Ok(ValueFormat::Bits(code)),
                 _ => Err(Error::InvalidValueFormat(code)),
             }
         }
@@ -275,11 +279,15 @@ mod tests {
             ValueFormat::Utf8String,
             ValueFormat::Float,
             ValueFormat::Double,
+            ValueFormat::Bits(1),
+            ValueFormat::Bits(2),
+            ValueFormat::Bits(4),
+            ValueFormat::Bits(8),
         ] {
             assert_eq!(ValueFormat::from_code(fmt.code()), Ok(fmt));
         }
         assert!(ValueFormat::from_code(0x00).is_err());
-        for code in [0x01, 0x0A, 0x0E, 0x10, 0x3F] {
+        for code in [0x03, 0x05, 0x0A, 0x0E, 0x10, 0x3F] {
             assert!(ValueFormat::from_code(code).is_err());
         }
     }

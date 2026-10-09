@@ -22,7 +22,7 @@ Line-based text, one keyword per line:
     block <hex>                        expected block
     file <hex>                         expected file
 
-Values are decimal integers (integers, booleans as 0/1), bit patterns in hex with `0x` prefix (floats, doubles) or `-` for missing values.
+Values are decimal integers (integers, booleans as 0/1), bit patterns in hex with `0x` prefix (floats, doubles, bit fields) or `-` for missing values.
 
 ## Encoder behavior
 

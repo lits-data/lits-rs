@@ -42,6 +42,8 @@ pub enum Value {
     Bool(bool),
     Float(f32),
     Double(f64),
+    /// Bit field (only the bits of the size of the value format may be set)
+    Bits(u64),
     Str(String),
     /// Missing value (NaN for floats, empty string for strings)
     Missing,

@@ -240,6 +240,7 @@ fn format_value(value: &Value, format: ValueFormat) -> Result<String, String> {
         (Value::Bool(b), _) => (*b as u8).to_string(),
         (Value::Float(f), _) => f.to_string(),
         (Value::Double(f), _) => f.to_string(),
+        (Value::Bits(v), _) => v.to_string(),
         (Value::Str(s), _) if s.contains([',', '\n', '\r']) => {
             return Err("strings with commas or line breaks are not supported in CSV".into())
         }
