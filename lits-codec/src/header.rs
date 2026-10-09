@@ -90,6 +90,8 @@ pub enum ValueFormat {
     SInt(u8),
     Bool,
     Utf8String,
+    /// Opaque binary data, encoded like strings
+    Binary,
     Float,
     Double,
     /// Bit field with the given size in bytes (1, 2, 4 or 8), encoded with XOR
@@ -108,6 +110,7 @@ impl ValueFormat {
             ValueFormat::Float => 0x0E,
             ValueFormat::Double => 0x0F,
             ValueFormat::Utf8String => 0x10,
+            ValueFormat::Binary => 0x11,
         }
     }
 
@@ -128,6 +131,7 @@ impl ValueFormat {
                 0x0E => Ok(ValueFormat::Float),
                 0x0F => Ok(ValueFormat::Double),
                 0x10 => Ok(ValueFormat::Utf8String),
+                0x11 => Ok(ValueFormat::Binary),
                 _ => Err(Error::InvalidValueFormat(code)),
             }
         }
@@ -303,6 +307,7 @@ mod tests {
             ValueFormat::IntBase10(31),
             ValueFormat::Bool,
             ValueFormat::Utf8String,
+            ValueFormat::Binary,
             ValueFormat::Float,
             ValueFormat::Double,
             ValueFormat::Bits(1),
@@ -321,7 +326,7 @@ mod tests {
         assert_eq!(ValueFormat::SInt(8).code(), 0x07);
         assert_eq!(ValueFormat::Bits(8).code(), 0x0B);
         assert_eq!(ValueFormat::Utf8String.code(), 0x10);
-        for code in [0x0D, 0x11, 0x3F] {
+        for code in [0x0D, 0x12, 0x3F] {
             assert!(ValueFormat::from_code(code).is_err());
         }
     }

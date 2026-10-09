@@ -249,6 +249,7 @@ fn format_value(value: &Value, format: ValueFormat) -> Result<String, String> {
             return Err("strings with commas or line breaks are not supported in CSV".into())
         }
         (Value::Str(s), _) => s.clone(),
+        (Value::Bytes(b), _) => b.iter().map(|x| format!("{x:02x}")).collect(),
         (Value::Missing, _) => String::new(),
     })
 }

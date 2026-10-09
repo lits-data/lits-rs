@@ -112,7 +112,7 @@ fn skip_value(data: &[u8], pos: &mut usize, format: ValueFormat) -> Result<u64> 
             *pos += 1 + (xor_size(format) - leading - trailing) as usize;
             1
         }
-        ValueFormat::Utf8String => {
+        ValueFormat::Utf8String | ValueFormat::Binary => {
             let len = read_tagged(data, pos, STR_BITS)?;
             if b & 0xC0 == 0x80 {
                 *pos = pos.saturating_add(usize::try_from(len).unwrap_or(usize::MAX));
@@ -280,7 +280,7 @@ impl Decoder {
                 let value = self.unchanged();
                 self.slot(dd, value)
             }
-            ValueFormat::Utf8String => {
+            ValueFormat::Utf8String | ValueFormat::Binary => {
                 let n = read_tagged(data, pos, STR_BITS)?;
                 let s = if b & 0xC0 == 0x80 {
                     let len = usize::try_from(n).map_err(|_| Error::UnexpectedEnd)?;
@@ -289,7 +289,9 @@ impl Decoder {
                         .ok_or(Error::UnexpectedEnd)?;
                     *pos += len;
                     if !bytes.is_empty() {
-                        std::str::from_utf8(bytes).map_err(|_| Error::InvalidUtf8)?;
+                        if self.format == ValueFormat::Utf8String {
+                            std::str::from_utf8(bytes).map_err(|_| Error::InvalidUtf8)?;
+                        }
                         self.strings.push(bytes.to_vec());
                     }
                     bytes.to_vec()
@@ -385,7 +387,8 @@ impl Decoder {
                     Value::Double(f)
                 }
             }
-            ValueFormat::Utf8String if ch.string.is_empty() => Value::Missing,
+            ValueFormat::Utf8String | ValueFormat::Binary if ch.string.is_empty() => Value::Missing,
+            ValueFormat::Binary => Value::Bytes(ch.string.clone()),
             // strings are validated when they are added to the string table
             ValueFormat::Utf8String => Value::Str(String::from_utf8_lossy(&ch.string).into()),
         }

@@ -332,6 +332,54 @@ fn test_vectors() -> Vec<TestVector> {
             .collect(),
     });
 
+    let mut rng = Lcg(10);
+    let versions = ["v1.0.0", "v1.0.1", "v1.1.0-rc1", "äöü"];
+    let mut version = 0;
+    vectors.push(TestVector {
+        name: "string",
+        description: "firmware versions as UTF-8 strings with references and missing values",
+        config: Config::new(TimeUnit::Hour, TimeZone::Unknown, ValueFormat::Utf8String),
+        max_block_size: 1024,
+        repeat_metadata: false,
+        samples: (0..200)
+            .map(|i| {
+                let value = match rng.range(20) {
+                    0 => Value::Missing,
+                    1..=2 => {
+                        version = rng.range(versions.len() as u64) as usize;
+                        Value::Str(versions[version].into())
+                    }
+                    _ => Value::Str(versions[version].into()),
+                };
+                (START / 3600 + i, vec![value])
+            })
+            .collect(),
+    });
+
+    let mut rng = Lcg(11);
+    let payloads: [&[u8]; 4] = [&[0x00], &[0x01, 0x00, 0xFF], &[0xC3, 0x28], &[0xDE, 0xAD, 0xBE, 0xEF]];
+    let mut payload = 0;
+    vectors.push(TestVector {
+        name: "binary",
+        description: "binary data incl. zero bytes and invalid UTF-8, with missing values",
+        config: Config::new(TimeUnit::Seconds(0), TimeZone::Unknown, ValueFormat::Binary),
+        max_block_size: 1024,
+        repeat_metadata: false,
+        samples: (0..200)
+            .map(|i| {
+                let value = match rng.range(20) {
+                    0 => Value::Missing,
+                    1..=4 => {
+                        payload = rng.range(payloads.len() as u64) as usize;
+                        Value::Bytes(payloads[payload].to_vec())
+                    }
+                    _ => Value::Bytes(payloads[payload].to_vec()),
+                };
+                (START + 60 * i, vec![value])
+            })
+            .collect(),
+    });
+
     vectors
 }
 
@@ -386,6 +434,7 @@ fn format_value(value: &Value) -> String {
         Value::Double(f) => format!("0x{:016x}", f.to_bits()),
         Value::Bits(v) => format!("0x{v:x}"),
         Value::Str(s) => hex(s.as_bytes()),
+        Value::Bytes(b) => hex(b),
         Value::Missing => "-".into(),
     }
 }

@@ -329,6 +329,31 @@ fn strings() {
 }
 
 #[test]
+fn binary_data() {
+    // incl. zero bytes and invalid UTF-8
+    let values: [&[u8]; 5] = [&[0x00], &[0xFF, 0xFE, 0x00, 0x01], &[], &[0xC3, 0x28], &[0xAB; 40]];
+    let mut rng = Lcg(6);
+    let samples: Vec<_> = (0..300)
+        .map(|i| {
+            let b = values[rng.range(values.len() as u64) as usize];
+            let value = if b.is_empty() { Value::Missing } else { Value::Bytes(b.to_vec()) };
+            (i * 60, vec![value])
+        })
+        .collect();
+    roundtrip(&config(ValueFormat::Binary), &samples);
+}
+
+#[test]
+fn invalid_utf8_is_only_rejected_for_strings() {
+    // string with length 2 and the invalid UTF-8 sequence 0xC3 0x28
+    let mut block = [0x20, 0x80, 0x10, 0x00, 0x82, 0xC3, 0x28];
+    assert_eq!(decode_block(&block), Err(Error::InvalidUtf8));
+    block[2] = 0x11;
+    let decoded = decode_block(&block).unwrap();
+    assert_eq!(decoded.samples[0].values, [Value::Bytes(vec![0xC3, 0x28])]);
+}
+
+#[test]
 fn vectors() {
     let config = config(ValueFormat::IntBase10(-3))
         .with_channels(3)

@@ -357,9 +357,10 @@ impl BlockEncoder {
                     (Kind::Changed(vec![MISSING]), None)
                 }
             },
-            ValueFormat::Utf8String => {
+            ValueFormat::Utf8String | ValueFormat::Binary => {
                 let s = match value {
                     Value::Str(s) => s.as_bytes(),
+                    Value::Bytes(b) => b.as_slice(),
                     _ => &[],
                 };
                 let kind = if s == ch.string.as_slice() {
@@ -504,8 +505,9 @@ fn max_value_len(format: ValueFormat, value: &Value) -> usize {
         ValueFormat::Float => 1 + 4,
         ValueFormat::Double => 1 + 8,
         ValueFormat::Bits(size) => 1 + size as usize,
-        ValueFormat::Utf8String => match value {
+        ValueFormat::Utf8String | ValueFormat::Binary => match value {
             Value::Str(s) => MAX_VARINT_LEN + s.len(),
+            Value::Bytes(b) => MAX_VARINT_LEN + b.len(),
             _ => 1,
         },
     }
@@ -520,6 +522,7 @@ fn matches_format(format: ValueFormat, value: &Value) -> bool {
             | (ValueFormat::Float, Value::Float(_))
             | (ValueFormat::Double, Value::Double(_))
             | (ValueFormat::Utf8String, Value::Str(_))
+            | (ValueFormat::Binary, Value::Bytes(_))
     ) || match (format, value) {
         (ValueFormat::Bits(size), Value::Bits(v)) | (ValueFormat::UInt(size), Value::UInt(v)) => {
             size >= 8 || v >> (8 * size) == 0

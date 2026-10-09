@@ -47,6 +47,8 @@ pub enum Value {
     /// Bit field (only the bits of the size of the value format may be set)
     Bits(u64),
     Str(String),
+    /// Binary data (`Binary` value format)
+    Bytes(Vec<u8>),
     /// Missing value (NaN for floats, empty string for strings)
     Missing,
 }

@@ -22,7 +22,7 @@ Line-based text, one keyword per line:
     block <hex>                        expected block
     file <hex>                         expected file
 
-Values are decimal integers (integers, booleans as 0/1), bit patterns in hex with `0x` prefix (floats, doubles, bit fields) or `-` for missing values.
+Values are decimal integers (integers, booleans as 0/1), bit patterns in hex with `0x` prefix (floats, doubles, bit fields), bytes in hex without prefix (UTF-8 strings, binary data) or `-` for missing values.
 
 ## Encoder behavior
 
@@ -30,6 +30,6 @@ Besides valid blocks according to the specification, the expected output require
 
 - Samples with the same timestamp as the previous sample are discarded.
 - A new block is started if the timestamp is before the previous one or more than 2^63 - 1 after the `StartTime` of the block.
-- A new block is started if the next sample is not guaranteed to fit into the current block: the exact size of the finished block (incl. pending values) plus 10 bytes for a timestamp tag, 10 bytes for a pending RLE count and the maximum size of each value (10 bytes for integers and booleans, 5 for floats, 9 for doubles) must not exceed the maximum block size.
+- A new block is started if the next sample is not guaranteed to fit into the current block: the exact size of the finished block (incl. pending values) plus 10 bytes for a timestamp tag, 10 bytes for a pending RLE count and the maximum size of each value (10 bytes for integers and booleans, 5 for floats, 9 for doubles, 1 + size for bit fields, 10 + length for strings and binary data) must not exceed the maximum block size.
 - Integer and boolean values are collected in groups of 8 for bit-packing. A group is stored packed if `1 + bit width` is less than the size of the values stored individually (where each run of unchanged values counts as 1 byte, a run continuing a pending RLE count as 0 bytes, and timestamp tags are not counted). Otherwise, the first value is stored individually and the next value is added to the group. A value with a timestamp change ends the current group (its values are stored individually) and starts a new one, a missing value or a float ends the group.
 - The metadata is stored in the first block, and in all other blocks only if `repeat_metadata` is set.
