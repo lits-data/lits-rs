@@ -169,7 +169,7 @@ fn booleans() {
 
 #[test]
 fn invalid_boolean_is_rejected() {
-    let block = [0x20, 0x80, 0x01, 0x00, 0x84];
+    let block = [0x20, 0x80, 0x0B, 0x00, 0x84];
     assert_eq!(decode_block(&block), Err(Error::InvalidBool));
 }
 

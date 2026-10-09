@@ -95,10 +95,10 @@ impl ValueFormat {
         match self {
             ValueFormat::IntBase2(exp) => 0x80 | (exp as u8 & 0x7F),
             ValueFormat::IntBase10(exp) => 0x40 | (exp as u8 & 0x3F),
-            ValueFormat::Bool => 0x01,
-            ValueFormat::Utf8String => 0x02,
-            ValueFormat::Float => 0x03,
-            ValueFormat::Double => 0x04,
+            ValueFormat::Bool => 0x0B,
+            ValueFormat::Utf8String => 0x0C,
+            ValueFormat::Double => 0x0D,
+            ValueFormat::Float => 0x0F,
         }
     }
 
@@ -109,10 +109,10 @@ impl ValueFormat {
             Ok(ValueFormat::IntBase10(((code << 2) as i8) >> 2))
         } else {
             match code {
-                0x01 => Ok(ValueFormat::Bool),
-                0x02 => Ok(ValueFormat::Utf8String),
-                0x03 => Ok(ValueFormat::Float),
-                0x04 => Ok(ValueFormat::Double),
+                0x0B => Ok(ValueFormat::Bool),
+                0x0C => Ok(ValueFormat::Utf8String),
+                0x0D => Ok(ValueFormat::Double),
+                0x0F => Ok(ValueFormat::Float),
                 _ => Err(Error::InvalidValueFormat(code)),
             }
         }
@@ -279,7 +279,9 @@ mod tests {
             assert_eq!(ValueFormat::from_code(fmt.code()), Ok(fmt));
         }
         assert!(ValueFormat::from_code(0x00).is_err());
-        assert!(ValueFormat::from_code(0x05).is_err());
+        for code in [0x01, 0x0A, 0x0E, 0x10, 0x3F] {
+            assert!(ValueFormat::from_code(code).is_err());
+        }
     }
 
     #[test]
