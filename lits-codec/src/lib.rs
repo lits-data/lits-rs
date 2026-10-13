@@ -5,9 +5,11 @@
 //! Reference implementation of the LiTS format.
 //!
 //! - [`Writer`] and [`BlockEncoder`] encode samples into blocks.
-//! - [`decode_block`] decodes a single block (e.g. received as network message).
-//! - [`write_file`] and [`read_file`] add and remove the file framing (magic bytes, end of
-//!   block marker and CRC).
+//! - [`decode_block`] decodes a single block without framing.
+//! - [`write_message`] and [`read_message`] create and read plain data (blocks separated by
+//!   `0x00`, e.g. for network messages). [`read_message`] also accepts checked framing.
+//! - [`write_file`] and [`read_file`] add and remove the checked framing of files (magic bytes,
+//!   end of block marker and CRC) incl. recovery of corrupted files.
 
 mod crc32;
 mod decoder;
@@ -21,13 +23,13 @@ use std::fmt;
 pub use crc32::crc32;
 pub use decoder::{decode_block, Block, Sample};
 pub use encoder::{BlockEncoder, Config, Writer};
-pub use file::{read_file, write_file, FileBlock, FileContents};
+pub use file::{read_file, read_message, write_file, write_message, FileBlock, FileContents};
 pub use header::{ext, Extension, Header, TimeUnit, TimeZone, ValueFormat};
 
 /// Version of the format specification implemented by this crate
 pub const VERSION: u8 = 1;
 
-/// Magic bytes at the beginning of a file
+/// Magic bytes at the beginning of checked data (files)
 pub const MAGIC: &[u8; 4] = b"LiTS";
 
 /// Maximum number of channels accepted by the decoder

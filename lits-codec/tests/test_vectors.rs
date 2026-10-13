@@ -21,6 +21,7 @@
 //! metadata <type (hex)> <value (hex)>
 //! sample <time> <value> ...
 //! block <hex>
+//! message <hex>
 //! file <hex>
 //! ```
 //!
@@ -32,7 +33,7 @@ use std::fs;
 use std::path::Path;
 
 use lits_codec::{
-    decode_block, ext, write_file, Config, Error, Result, TimeUnit, TimeZone, Value, ValueFormat,
+    decode_block, ext, read_message, write_file, write_message, Config, Error, Result, TimeUnit, TimeZone, Value, ValueFormat,
     Writer,
 };
 
@@ -400,6 +401,9 @@ fn render(tv: &TestVector) -> Result<String> {
     if decoded == 0 {
         return Err(Error::InvalidConfig("test vector without samples"));
     }
+    let message = write_message(&blocks);
+    let from_message: usize = read_message(&message)?.iter().map(|b| b.samples.len()).sum();
+    assert_eq!(from_message, decoded);
 
     let c = &tv.config;
     let mut s = String::new();
@@ -421,6 +425,7 @@ fn render(tv: &TestVector) -> Result<String> {
     for block in &blocks {
         let _ = writeln!(s, "block {}", hex(block));
     }
+    let _ = writeln!(s, "message {}", hex(&message));
     let _ = writeln!(s, "file {}", hex(&write_file(&blocks)));
     Ok(s)
 }

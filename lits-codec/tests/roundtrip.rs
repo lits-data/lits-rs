@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use lits_codec::{
-    decode_block, ext, read_file, write_file, BlockEncoder, Config, Error, TimeUnit, TimeZone,
+    decode_block, ext, read_file, read_message, write_file, write_message, BlockEncoder, Config, Error, TimeUnit, TimeZone,
     Value, ValueFormat, Writer,
 };
 
@@ -420,7 +420,7 @@ fn timestamps_too_far_after_start() {
     assert_eq!(times, [0, far - 1, far, u64::MAX]);
 }
 
-fn test_file() -> (Vec<u8>, usize) {
+fn test_blocks() -> (Vec<Vec<u8>>, usize) {
     let config = config(ValueFormat::IntBase10(-1)).with_metadata(ext::NAME, "Temperature");
     let mut writer = Writer::new(config, 200).unwrap();
     let mut rng = Lcg(7);
@@ -432,7 +432,12 @@ fn test_file() -> (Vec<u8>, usize) {
     }
     let blocks = writer.finish();
     assert!(blocks.len() > 5);
-    (write_file(&blocks), n as usize)
+    (blocks, n as usize)
+}
+
+fn test_file() -> (Vec<u8>, usize) {
+    let (blocks, n) = test_blocks();
+    (write_file(&blocks), n)
 }
 
 fn sample_count(contents: &lits_codec::FileContents) -> usize {
@@ -526,4 +531,32 @@ fn maximum_block_size() {
 #[test]
 fn bad_magic() {
     assert_eq!(read_file(b"LiTX"), Err(Error::BadMagic));
+}
+
+#[test]
+fn message_roundtrip() {
+    let (blocks, n) = test_blocks();
+    let count = |blocks: &[lits_codec::Block]| blocks.iter().map(|b| b.samples.len()).sum::<usize>();
+
+    // plain framing: single block without any framing overhead, multiple blocks separated by 0x00
+    let single = write_message(&blocks[..1]);
+    assert_eq!(single, blocks[0]);
+    assert_eq!(read_message(&single).unwrap().len(), 1);
+    let mut message = write_message(&blocks);
+    let decoded = read_message(&message).unwrap();
+    assert_eq!((decoded.len(), count(&decoded)), (blocks.len(), n));
+
+    // optional 0x00 after the last block, but no empty block
+    message.push(0x00);
+    assert_eq!(read_message(&message).unwrap().len(), blocks.len());
+    message.push(0x00);
+    assert!(read_message(&message).is_err());
+    assert!(read_message(&[]).is_err());
+
+    // checked framing is accepted as well, but corrupted blocks are an error
+    let mut file = write_file(&blocks);
+    let decoded = read_message(&file).unwrap();
+    assert_eq!((decoded.len(), count(&decoded)), (blocks.len(), n));
+    file[400] ^= 0x10;
+    assert!(read_message(&file).is_err());
 }

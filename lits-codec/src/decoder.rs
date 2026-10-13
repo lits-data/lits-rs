@@ -26,8 +26,8 @@ pub struct Block {
     pub samples: Vec<Sample>,
 }
 
-/// Decodes a block received as a network message, where the data ends with the end of the
-/// payload (without `0x00` byte and CRC).
+/// Decodes a single block, where the data ends with the end of the block (without `0x00` byte
+/// and CRC). Use [`read_message`](crate::read_message) for messages with multiple blocks.
 pub fn decode_block(data: &[u8]) -> Result<Block> {
     let end = scan(data, false)?;
     decode(&data[..end], false)

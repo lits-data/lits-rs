@@ -21,6 +21,53 @@ pub struct FileContents {
     pub skipped_bytes: usize,
 }
 
+/// Creates plain data (e.g. for a network message) from blocks created by the encoder: the
+/// blocks separated by `0x00`, without magic bytes and CRCs
+pub fn write_message<B: AsRef<[u8]>>(blocks: &[B]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (i, block) in blocks.iter().enumerate() {
+        if i > 0 {
+            out.push(0x00);
+        }
+        out.extend_from_slice(block.as_ref());
+    }
+    out
+}
+
+/// Reads the blocks of a message, which can be in plain framing (blocks separated by `0x00`) or
+/// in checked framing (magic bytes and CRCs, like a file). In contrast to [`read_file`], any
+/// corrupted or incomplete block is an error.
+pub fn read_message(data: &[u8]) -> Result<Vec<Block>> {
+    let mut blocks = Vec::new();
+    if data.starts_with(MAGIC) {
+        let mut pos = MAGIC.len();
+        while pos < data.len() {
+            let (block, next) = read_block(data, pos)?;
+            blocks.push(block);
+            pos = next;
+        }
+        if blocks.is_empty() {
+            return Err(Error::UnexpectedEnd);
+        }
+        return Ok(blocks);
+    }
+    let mut pos = 0;
+    loop {
+        let rest = &data[pos..];
+        // the block ends with 0x00 or with the end of the data
+        let (end, next) = match scan(rest, true) {
+            Ok(end) => (end, pos + end + 1),
+            Err(Error::MissingTerminator) => (scan(rest, false)?, data.len()),
+            Err(e) => return Err(e),
+        };
+        blocks.push(decode(&rest[..end], false)?);
+        if next >= data.len() {
+            return Ok(blocks);
+        }
+        pos = next;
+    }
+}
+
 /// Creates a file from blocks created by the encoder
 pub fn write_file<B: AsRef<[u8]>>(blocks: &[B]) -> Vec<u8> {
     let mut out = MAGIC.to_vec();
