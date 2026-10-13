@@ -59,7 +59,7 @@ fn spec_example_packed_group() {
 fn spec_example_vectors() {
     let block = [
         0x20, 0x81, 0x07, 0x00, // header with extensions
-        0x40, 0x01, 0x03, 0x00, // 3 channels, end of extensions
+        0x01, 0x01, 0x03, 0x00, // 3 channels, end of extensions
         0x03, // t = 0: x, y, z unchanged (0)
         0x42, 0x02, // t = 1: interval +1, x, y, z unchanged
         0x86, 0x81, 0x03, 0x82, 0x03, 0x62, 0x84, // example from the specification

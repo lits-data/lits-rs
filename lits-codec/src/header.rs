@@ -168,15 +168,15 @@ pub(crate) fn sign_extend(x: i64, bits: u32) -> i64 {
 /// Header extension types
 pub mod ext {
     pub const END: u8 = 0x00;
-    pub const NAME: u8 = 0x01;
-    pub const UNIT: u8 = 0x02;
-    pub const DEVICE_ID: u8 = 0x03;
-    pub const TIME_ZONE_NAME: u8 = 0x04;
-    pub const CHANNEL_NAMES: u8 = 0x05;
-    pub const CHANNELS: u8 = 0x40;
+    pub const CHANNELS: u8 = 0x01;
+    pub const DEVICE_ID: u8 = 0x40;
+    pub const NAME: u8 = 0x41;
+    pub const CHANNEL_NAMES: u8 = 0x42;
+    pub const UNIT: u8 = 0x43;
+    pub const TIME_ZONE_NAME: u8 = 0x44;
 
     pub fn is_critical(kind: u8) -> bool {
-        kind & 0x40 != 0
+        kind != END && kind & 0x40 == 0
     }
 }
 
@@ -202,7 +202,7 @@ pub struct Header {
     pub time_zone: TimeZone,
     pub value_format: ValueFormat,
     pub start_time: u64,
-    /// Number of channels (from the critical extension `0x40`, 1 if not present)
+    /// Number of channels (from the critical extension `0x01`, 1 if not present)
     pub channels: usize,
     /// Ancillary extensions
     pub metadata: Vec<Extension>,
@@ -402,20 +402,20 @@ mod tests {
 
     #[test]
     fn reject_unknown_critical_extension() {
-        let data = [0x20, 0x01, 0x07, 0x00, 0x41, 0x00, 0x00];
+        let data = [0x20, 0x01, 0x07, 0x00, 0x02, 0x00, 0x00];
         assert_eq!(
             Header::read(&data, &mut 0),
-            Err(Error::UnknownCriticalExtension(0x41))
+            Err(Error::UnknownCriticalExtension(0x02))
         );
     }
 
     #[test]
     fn reject_invalid_channel_count() {
         for n in [0, 1] {
-            let data = [0x20, 0x01, 0x07, 0x00, 0x40, 0x01, n, 0x00];
+            let data = [0x20, 0x01, 0x07, 0x00, 0x01, 0x01, n, 0x00];
             assert_eq!(Header::read(&data, &mut 0), Err(Error::InvalidChannelCount));
         }
-        let data = [0x20, 0x01, 0x07, 0x00, 0x40, 0x01, 2, 0x00];
+        let data = [0x20, 0x01, 0x07, 0x00, 0x01, 0x01, 2, 0x00];
         assert_eq!(Header::read(&data, &mut 0).unwrap().channels, 2);
     }
 }
