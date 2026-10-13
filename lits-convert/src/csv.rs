@@ -7,6 +7,10 @@
 //! for absolute time or `time_n` for a relative sample number). All other columns contain decimal
 //! numbers, where empty cells or `NaN` are missing values. Lines starting with `#` are comments.
 //!
+//! For the conversion to scaled integers, the values are rounded to 15 significant digits (the
+//! precision of a double), which removes artifacts of binary floating point in the CSV text
+//! (e.g. `74.93588199999998` is read as `74.935882`).
+//!
 //! By default, each value column is a separate time series. If the file contains the comment
 //! line `# vector`, all value columns are stored as one vector (only for similar data, e.g. the
 //! axes of an accelerometer).
@@ -18,10 +22,11 @@ use lits_codec::{TimeUnit, TimeZone};
 
 pub struct Channel {
     pub name: String,
-    /// Maximum number of decimal places of the values
+    /// Maximum number of decimal places of the values (rounded to 15 significant digits)
     pub decimals: u32,
     pub values: Vec<Option<f64>>,
-    /// Original text of the values, used for exact conversion to scaled integers
+    /// Values as plain decimal numbers rounded to 15 significant digits, used for exact
+    /// conversion to scaled integers
     text: Vec<Option<String>>,
 }
 
@@ -112,11 +117,12 @@ impl Dataset {
             ds.csv.push(b'\n');
             for (ch, cell) in ds.channels.iter_mut().zip(&cells[1..]) {
                 let value = cell.parse::<f64>().ok().filter(|v| v.is_finite());
-                if value.is_some() {
-                    ch.decimals = ch.decimals.max(decimals(cell));
+                let text = value.map(round_decimal);
+                if let Some(text) = &text {
+                    ch.decimals = ch.decimals.max(decimals(text));
                 }
                 ch.values.push(value);
-                ch.text.push(value.map(|_| cell.to_string()));
+                ch.text.push(text);
             }
         }
         Ok(ds)
@@ -172,12 +178,38 @@ impl Channel {
     }
 }
 
+/// Shortest plain decimal number (without exponent and trailing zeros) which is equal to `v`
+/// rounded to 15 significant digits. Every decimal number with up to 15 significant digits is
+/// restored exactly from its nearest double, while more digits are mostly artifacts of binary
+/// floating point (e.g. `0.1 + 0.2 = 0.30000000000000004`).
+fn round_decimal(v: f64) -> String {
+    // 15 significant digits, e.g. "7.49358820000000e1"
+    let s = format!("{v:.14e}");
+    let (mantissa, exp) = s.split_once('e').unwrap();
+    let exp: i32 = exp.parse().unwrap();
+    let (sign, mantissa) = match mantissa.strip_prefix('-') {
+        Some(m) => ("-", m),
+        None => ("", mantissa),
+    };
+    let digits = mantissa.replace('.', "");
+    let digits = digits.trim_end_matches('0');
+    if digits.is_empty() {
+        return "0".into();
+    }
+    // number of digits before the decimal point
+    let point = exp + 1;
+    if point <= 0 {
+        format!("{sign}0.{}{digits}", "0".repeat(point.unsigned_abs() as usize))
+    } else if point as usize >= digits.len() {
+        format!("{sign}{digits}{}", "0".repeat(point as usize - digits.len()))
+    } else {
+        let (int, frac) = digits.split_at(point as usize);
+        format!("{sign}{int}.{frac}")
+    }
+}
+
 /// Number of decimal places of a number in plain decimal notation
 fn decimals(s: &str) -> u32 {
-    if s.contains(['e', 'E']) {
-        // exponential notation: use the number of significant decimal places
-        return 6;
-    }
     s.split_once('.').map_or(0, |(_, frac)| frac.len() as u32)
 }
 
@@ -210,5 +242,33 @@ mod tests {
         assert_eq!(parse_scaled("1e3", 0), None);
         assert_eq!(decimals("1022.95"), 2);
         assert_eq!(decimals("12"), 0);
+    }
+
+    #[test]
+    fn rounded_decimals() {
+        let round = |s: &str| round_decimal(s.parse().unwrap());
+        assert_eq!(round("23.1"), "23.1");
+        assert_eq!(round("-0.05"), "-0.05");
+        assert_eq!(round("1.500"), "1.5");
+        assert_eq!(round("1.0"), "1");
+        assert_eq!(round("-0"), "0");
+        assert_eq!(round("1700"), "1700");
+        assert_eq!(round("1e3"), "1000");
+        assert_eq!(round("-3.48389e-05"), "-0.0000348389");
+        assert_eq!(round("74.93588199999998"), "74.935882");
+        assert_eq!(round("0.30000000000000004"), "0.3");
+        assert_eq!(round("0.48458270302813783"), "0.484582703028138");
+        assert_eq!(round("123456789012345"), "123456789012345");
+        assert_eq!(round("1234567890123456789"), "1234567890123460000");
+    }
+
+    #[test]
+    fn decimals_of_rounded_values() {
+        let csv = "time_n,a,b,c\n0,74.93588199999998,1.50,-3.48389e-05\n1,73.96732207,2,1\n";
+        let ds = Dataset::parse("test", csv, usize::MAX).unwrap();
+        let decimals: Vec<u32> = ds.channels.iter().map(|c| c.decimals).collect();
+        assert_eq!(decimals, [8, 1, 10]);
+        assert_eq!(ds.channels[0].scaled(0, 8), Some(7493588200));
+        assert_eq!(ds.channels[2].scaled(0, 10), Some(-348389));
     }
 }

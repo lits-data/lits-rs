@@ -15,7 +15,8 @@ Usage:
   lits-convert decode <in.lits> ... [-o <out.csv>]
 
 `encode` converts a CSV file (see benchmark/README.md for the format) into LiTS. Values are
-stored as scaled integers with the number of decimal places of the CSV values by default.
+stored as scaled integers with the number of decimal places of the CSV values (rounded to 15
+significant digits) by default.
 Vectors (marked with `# vector`) and files with a single value column are stored in one LiTS
 file, otherwise each column is stored in a separate file `<out>-<column>.lits`.
 
