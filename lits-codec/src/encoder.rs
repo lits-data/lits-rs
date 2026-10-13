@@ -63,8 +63,8 @@ impl Config {
 
     fn validate(&self) -> Result<()> {
         if let TimeUnit::Seconds(n) = self.time_unit {
-            if n > 25 {
-                return Err(Error::InvalidConfig("time unit below 10^-25 s"));
+            if n > 24 {
+                return Err(Error::InvalidConfig("time unit below 10^-24 s"));
             }
         }
         if let TimeZone::Offset(n) = self.time_zone {

@@ -60,6 +60,7 @@ pub enum Error {
     /// Varint is too long or not encoded with the minimum number of bytes
     InvalidVarint,
     UnsupportedVersion(u8),
+    InvalidTimeUnit(u8),
     InvalidValueFormat(u8),
     UnknownCriticalExtension(u8),
     InvalidExtension,
@@ -93,6 +94,7 @@ impl fmt::Display for Error {
             Error::UnexpectedEnd => write!(f, "unexpected end of data"),
             Error::InvalidVarint => write!(f, "invalid varint"),
             Error::UnsupportedVersion(v) => write!(f, "unsupported format version {v}"),
+            Error::InvalidTimeUnit(v) => write!(f, "invalid time unit 0x{v:02x}"),
             Error::InvalidValueFormat(v) => write!(f, "invalid value format 0x{v:02x}"),
             Error::UnknownCriticalExtension(t) => {
                 write!(f, "unknown critical header extension 0x{t:02x}")

@@ -8,7 +8,7 @@ use crate::{Error, Result, MAX_CHANNELS, VERSION};
 /// Unit of the timestamps
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimeUnit {
-    /// 10^-n seconds (n = 0 to 25)
+    /// 10^-n seconds (n = 0 to 24)
     Seconds(u8),
     Minute,
     Hour,
@@ -22,25 +22,26 @@ impl TimeUnit {
     pub fn code(self) -> u8 {
         match self {
             TimeUnit::Seconds(n) => n,
-            TimeUnit::Minute => 0x1A,
-            TimeUnit::Hour => 0x1B,
-            TimeUnit::Day => 0x1C,
-            TimeUnit::Week => 0x1D,
-            TimeUnit::Month => 0x1E,
-            TimeUnit::Year => 0x1F,
+            TimeUnit::Minute => 0x19,
+            TimeUnit::Hour => 0x1A,
+            TimeUnit::Day => 0x1B,
+            TimeUnit::Week => 0x1C,
+            TimeUnit::Month => 0x1D,
+            TimeUnit::Year => 0x1E,
         }
     }
 
-    pub fn from_code(code: u8) -> TimeUnit {
-        match code & 0x1F {
-            0x1A => TimeUnit::Minute,
-            0x1B => TimeUnit::Hour,
-            0x1C => TimeUnit::Day,
-            0x1D => TimeUnit::Week,
-            0x1E => TimeUnit::Month,
-            0x1F => TimeUnit::Year,
+    pub fn from_code(code: u8) -> Result<TimeUnit> {
+        Ok(match code & 0x1F {
+            0x19 => TimeUnit::Minute,
+            0x1A => TimeUnit::Hour,
+            0x1B => TimeUnit::Day,
+            0x1C => TimeUnit::Week,
+            0x1D => TimeUnit::Month,
+            0x1E => TimeUnit::Year,
+            0x1F => return Err(Error::InvalidTimeUnit(0x1F)),
             n => TimeUnit::Seconds(n),
-        }
+        })
     }
 }
 
@@ -235,7 +236,7 @@ impl Header {
             return Err(Error::UnsupportedVersion(version));
         }
         let mut header = Header {
-            time_unit: TimeUnit::from_code(b[0]),
+            time_unit: TimeUnit::from_code(b[0])?,
             time_zone: TimeZone::from_code((b[1] as i8) >> 1),
             value_format: ValueFormat::from_code(b[2])?,
             start_time: read_plain(data, pos)?,
@@ -293,6 +294,26 @@ fn write_extension(out: &mut Vec<u8>, kind: u8, value: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn time_unit_codes() {
+        for n in 0..=24 {
+            assert_eq!(TimeUnit::from_code(n), Ok(TimeUnit::Seconds(n)));
+        }
+        assert_eq!(TimeUnit::Minute.code(), 0x19);
+        assert_eq!(TimeUnit::Year.code(), 0x1E);
+        for unit in [
+            TimeUnit::Minute,
+            TimeUnit::Hour,
+            TimeUnit::Day,
+            TimeUnit::Week,
+            TimeUnit::Month,
+            TimeUnit::Year,
+        ] {
+            assert_eq!(TimeUnit::from_code(unit.code()), Ok(unit));
+        }
+        assert!(TimeUnit::from_code(0x1F).is_err());
+    }
 
     #[test]
     fn value_format_codes() {
