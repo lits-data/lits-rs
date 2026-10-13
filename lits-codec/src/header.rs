@@ -50,26 +50,29 @@ impl TimeUnit {
 pub enum TimeZone {
     /// Relative time, counted from the beginning of the measurement
     Relative,
-    /// Absolute time, local time unknown
+    /// Absolute time, local offset unknown (`-00:00`)
     Unknown,
     /// Absolute time with UTC offset in steps of 15 minutes (-62 to 63)
     Offset(i8),
 }
 
 impl TimeZone {
-    pub fn code(self) -> i8 {
+    /// 7-bit field value: sign (bit 6), hours (bits 5-2), quarter hours (bits 1-0)
+    pub fn code(self) -> u8 {
         match self {
-            TimeZone::Relative => -64,
-            TimeZone::Unknown => -63,
-            TimeZone::Offset(n) => n,
+            TimeZone::Relative => 0x7F,
+            TimeZone::Unknown => 0x40,
+            TimeZone::Offset(n) if n < 0 => 0x40 | n.unsigned_abs(),
+            TimeZone::Offset(n) => n as u8,
         }
     }
 
-    pub fn from_code(code: i8) -> TimeZone {
-        match code {
-            -64 => TimeZone::Relative,
-            -63 => TimeZone::Unknown,
-            n => TimeZone::Offset(n),
+    pub fn from_code(code: u8) -> TimeZone {
+        match code & 0x7F {
+            0x7F => TimeZone::Relative,
+            0x40 => TimeZone::Unknown,
+            n if n & 0x40 != 0 => TimeZone::Offset(-((n & 0x3F) as i8)),
+            n => TimeZone::Offset(n as i8),
         }
     }
 
@@ -209,7 +212,7 @@ impl Header {
     pub fn write(&self, out: &mut Vec<u8>) {
         let has_ext = self.channels != 1 || !self.metadata.is_empty();
         out.push(VERSION << 5 | self.time_unit.code());
-        out.push((self.time_zone.code() as u8) << 1 | has_ext as u8);
+        out.push(self.time_zone.code() << 1 | has_ext as u8);
         out.push(self.value_format.code());
         write_plain(out, self.start_time);
         if has_ext {
@@ -237,7 +240,7 @@ impl Header {
         }
         let mut header = Header {
             time_unit: TimeUnit::from_code(b[0])?,
-            time_zone: TimeZone::from_code((b[1] as i8) >> 1),
+            time_zone: TimeZone::from_code(b[1] >> 1),
             value_format: ValueFormat::from_code(b[2])?,
             start_time: read_plain(data, pos)?,
             channels: 1,
@@ -376,15 +379,24 @@ mod tests {
 
     #[test]
     fn time_zone_special_values() {
+        assert_eq!(TimeZone::Relative.code(), 0b1111111);
+        assert_eq!(TimeZone::Unknown.code(), 0b1000000);
+        assert_eq!(TimeZone::Offset(0).code(), 0b0000000);
+        assert_eq!(TimeZone::Offset(4).code(), 0b0000100); // +01:00
+        assert_eq!(TimeZone::Offset(23).code(), 0b0010111); // +05:45
+        assert_eq!(TimeZone::Offset(-20).code(), 0b1010100); // -05:00
         for tz in [
             TimeZone::Relative,
             TimeZone::Unknown,
+            TimeZone::Offset(-62),
             TimeZone::Offset(-48),
+            TimeZone::Offset(-1),
             TimeZone::Offset(0),
             TimeZone::Offset(56),
+            TimeZone::Offset(63),
         ] {
-            let b = (tz.code() as u8) << 1;
-            assert_eq!(TimeZone::from_code((b as i8) >> 1), tz);
+            let b = tz.code() << 1 | 1;
+            assert_eq!(TimeZone::from_code(b >> 1), tz);
         }
     }
 

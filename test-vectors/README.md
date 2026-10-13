@@ -12,7 +12,7 @@ Line-based text, one keyword per line:
 
     # comment
     time_unit <code>                   TimeUnit field
-    time_zone <code>                   TimeZone field (-64 to 63)
+    time_zone 0x<code>                 TimeZone field (7 bits)
     value_format 0x<code>              ValueFmt field
     channels <n>                       number of channels
     max_block_size <bytes>             maximum size of a block (without file framing)

@@ -678,7 +678,7 @@ mod tests {
             block,
             [
                 0x20,       // version 1, seconds
-                0x80,       // relative time, no extensions
+                0xFE,       // relative time, no extensions
                 0x07,       // i64
                 100,        // StartTime
                 0x01,       // first sample unchanged
