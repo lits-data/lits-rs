@@ -55,7 +55,7 @@ The full table with all methods is in [results/results.md](results/results.md).
 | `nab-*` | [Numenta Anomaly Benchmark](https://github.com/numenta/NAB) | Machine and room temperature, NYC taxi passengers, AWS CPU utilization and traffic speed with anomalies (selection of 5 files) |
 | `ampds2-*` | [AMPds2](https://dataverse.harvard.edu/dataset.xhtml?persistentId=doi:10.7910/DVN/FIE0S4) | 1-minute whole house meters of a house in Canada, 2012-2014: electricity (11 channels incl. energy counters), water and gas (counter and flow rates) |
 | `uci-pamap2-101*` | [UCI PAMAP2 Physical Activity Monitoring](https://archive.ics.uci.edu/dataset/231/pamap2+physical+activity+monitoring) | Subject 101: heart rate (~9 Hz, missing values in between) and IMU temperatures with 100 Hz, 3-axis acceleration of the hand IMU as vector |
-| `local-*` | `../data` | Own measurements (electricity meter, temperature) and daily minimum temperatures |
+| `local-*` | `data/` (not public) | Own measurements (electricity meter, temperature) and daily minimum temperatures |
 | `synth-*` | `lits-bench generate` | Synthetic signals: rare steps, room temperature, energy counter, binary state, 50 Hz AC current, irregular timestamps with missing values, 3-axis accelerometer |
 
 Check the license of each dataset before redistributing it.
