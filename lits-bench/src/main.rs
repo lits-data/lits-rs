@@ -2,7 +2,6 @@
 
 //! Benchmark of the LiTS compression compared to other methods
 
-mod gorilla;
 mod synth;
 
 use std::env;
@@ -22,8 +21,9 @@ Usage:
   lits-bench run [--max-rows <n>] [--no-external] [--csv <results.csv>] <file.csv | dir> ...
 
 `generate` creates synthetic datasets, `run` compares the compression of the given datasets
-(CSV files in the common benchmark format, see benchmark/README.md) and prints the results
-as Markdown table in bytes per value (and optionally as CSV file).";
+(CSV files in the common benchmark format, see benchmark/README.md) with the values converted
+to floats and prints the results as Markdown tables in bytes per value (and optionally as CSV
+file).";
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -61,22 +61,37 @@ fn parse_arg(value: Option<&String>, name: &str) -> Result<usize, String> {
         .ok_or_else(|| format!("missing or invalid value for {name}"))
 }
 
-/// Compression methods in the order of the result columns
-const METHODS: [&str; 13] = [
-    "CSV gz",
-    "CSV xz",
-    "bin zst",
-    "bin xz",
-    "Gorilla f64",
-    "Gorilla f32",
-    "LiTS f64",
-    "LiTS f32",
-    "LiTS int 256",
-    "LiTS int 1k",
-    "LiTS int 4k",
-    "LiTS int vector",
-    "LiTS int separate",
-];
+/// Result of one dataset in bytes per value
+struct Row {
+    name: String,
+    irregular: bool,
+    samples: usize,
+    channels: usize,
+    vector: bool,
+    raw: f64,
+    deflate: Option<f64>,
+    xz: Option<f64>,
+    lits: f64,
+    lits_256: f64,
+    lits_4k: f64,
+    lits_f32: f64,
+    /// all channels as one vector / as separate time series (only for multiple channels)
+    lits_vector: Option<f64>,
+    lits_separate: Option<f64>,
+}
+
+impl Row {
+    /// Size of LiTS compared to the raw floats in percent
+    fn lits_percent(&self) -> f64 {
+        100.0 * self.lits / self.raw
+    }
+}
+
+/// Datasets from other benchmarks (compression of floating point values and anomaly
+/// detection) are shown separately from the sensor and meter data
+fn other_benchmark(name: &str) -> bool {
+    name.starts_with("elf-") || name.starts_with("nab-")
+}
 
 fn run(args: &[String]) -> Result<(), String> {
     let mut max_rows = 500_000;
@@ -96,9 +111,7 @@ fn run(args: &[String]) -> Result<(), String> {
         return Err(USAGE.into());
     }
 
-    let mut csv = format!("dataset,samples,channels,vector,Raw,{}\n", METHODS.join(","));
-    println!("| Dataset | Samples | Ch. | Vector | Raw | {} |", METHODS.join(" | "));
-    println!("|---|--:|--:|:-:|--:|{}", "--:|".repeat(METHODS.len()));
+    let mut rows = Vec::new();
     let mut failed = false;
     for path in files {
         eprintln!("{} ...", path.display());
@@ -106,84 +119,245 @@ fn run(args: &[String]) -> Result<(), String> {
         if ds.duplicates > 0 {
             eprintln!("  {} rows with duplicate timestamps dropped", ds.duplicates);
         }
-        let values = (ds.len() * ds.channels.len()).max(1) as f64;
-        let raw = ds.len() * (8 + 8 * ds.channels.len());
-
-        let mut sizes: Vec<Result<usize, String>> = Vec::new();
-        let bin = ds.raw_binary();
-        for (data, tool, level) in [
-            (&ds.csv, "gzip", "-9"),
-            (&ds.csv, "xz", "-9"),
-            (&bin, "zstd", "-19"),
-            (&bin, "xz", "-9"),
-        ] {
-            sizes.push(if external {
-                compress_external(data, tool, level)
-            } else {
-                Err("skipped".into())
-            });
-        }
-        let fits_f32 = ds.fits_f32();
-        let not_f32 = || Err::<usize, String>("skipped".into());
-        let gorilla = |single| -> Result<usize, String> {
-            Ok(ds
-                .channels
-                .iter()
-                .map(|c| gorilla::encoded_bytes(&ds.times, &c.values, single))
-                .sum())
+        // the same values (as floats) and timestamps (irregular ones with at most millisecond
+        // resolution) are used for all methods
+        let ds = ds.to_f32();
+        let ds = if ds.irregular {
+            ds.with_ms_timestamps()
+        } else {
+            ds
         };
-        sizes.push(gorilla(false));
-        sizes.push(if fits_f32 { gorilla(true) } else { not_f32() });
-        sizes.push(lits_double(&ds));
-        sizes.push(if fits_f32 { lits_float(&ds) } else { not_f32() });
-        for block_size in [256, 1024, 4096] {
-            sizes.push(lits_int(&ds, ds.vector, block_size));
+        match measure(&ds, external) {
+            Ok(row) => rows.push(row),
+            Err(e) => {
+                eprintln!("  {e}");
+                failed = true;
+            }
         }
-        sizes.push(lits_int(&ds, true, 1024));
-        sizes.push(lits_int(&ds, false, 1024));
-
-        let cells: Vec<String> = sizes
-            .iter()
-            .zip(METHODS)
-            .map(|(size, method)| match size {
-                Ok(bytes) => format!("{:.3}", *bytes as f64 / values),
-                Err(e) => {
-                    if e != "skipped" {
-                        eprintln!("  {method}: {e}");
-                        failed |= method.starts_with("LiTS");
-                    }
-                    "-".into()
-                }
-            })
-            .collect();
-        println!(
-            "| {} | {} | {} | {} | {:.1} | {} |",
-            ds.name,
-            ds.len(),
-            ds.channels.len(),
-            if ds.vector { "yes" } else { "" },
-            raw as f64 / values,
-            cells.join(" | ")
-        );
-        let _ = writeln!(
-            csv,
-            "{},{},{},{},{:.3},{}",
-            ds.name,
-            ds.len(),
-            ds.channels.len(),
-            ds.vector as u8,
-            raw as f64 / values,
-            cells.join(",").replace('-', "")
-        );
     }
+
+    print!("{}", markdown(&rows));
     if let Some(path) = csv_path {
-        fs::write(&path, csv).map_err(|e| format!("{}: {e}", path.display()))?;
+        fs::write(&path, csv(&rows)).map_err(|e| format!("{}: {e}", path.display()))?;
         eprintln!("results written to {}", path.display());
     }
     if failed {
         return Err("LiTS encoding or verification failed for some datasets".into());
     }
     Ok(())
+}
+
+/// Compresses the dataset (with values as floats) with all methods
+fn measure(ds: &Dataset, external: bool) -> Result<Row, String> {
+    let values = (ds.len() * ds.channels.len()).max(1) as f64;
+    let per_value = |bytes: usize| bytes as f64 / values;
+    let raw = raw_floats(ds);
+    let deflate: usize = raw
+        .chunks(4096)
+        .map(|chunk| miniz_oxide::deflate::compress_to_vec(chunk, 9).len())
+        .sum();
+    let xz = if external {
+        match compress_external(&raw, "xz", "-9") {
+            Ok(bytes) => Some(per_value(bytes)),
+            Err(e) => {
+                eprintln!("  xz: {e}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let multiple = ds.channels.len() > 1;
+    Ok(Row {
+        name: ds.name.clone(),
+        irregular: ds.irregular,
+        samples: ds.len(),
+        channels: ds.channels.len(),
+        vector: ds.vector,
+        raw: per_value(raw.len()),
+        deflate: Some(per_value(deflate)),
+        xz,
+        lits: per_value(lits_int(ds, ds.vector, 1024)?),
+        lits_256: per_value(lits_int(ds, ds.vector, 256)?),
+        lits_4k: per_value(lits_int(ds, ds.vector, 4096)?),
+        lits_f32: per_value(lits_float(ds)?),
+        lits_vector: multiple
+            .then(|| lits_int(ds, true, 1024))
+            .transpose()?
+            .map(per_value),
+        lits_separate: multiple
+            .then(|| lits_int(ds, false, 1024))
+            .transpose()?
+            .map(per_value),
+    })
+}
+
+/// Simple storage of the values as floats (f32, NaN for missing values), e.g. in the flash
+/// memory of a microcontroller. A periodic time series only stores the values on its time
+/// grid (start time and interval are known), so gaps are stored as NaN. A time series with
+/// irregular timestamps stores a 32-bit timestamp per row (shared by all channels), relative
+/// to the first sample in its time unit (at most millisecond resolution, see `run`).
+fn raw_floats(ds: &Dataset) -> Vec<u8> {
+    let channels = ds.channels.len();
+    let value = |i: usize, ch: usize| ds.channels[ch].values[i].map_or(f32::NAN, |v| v as f32);
+    let t0 = ds.times.first().copied().unwrap_or(0);
+    let mut out = Vec::new();
+    if ds.irregular {
+        for (i, t) in ds.times.iter().enumerate() {
+            out.extend_from_slice(&((t - t0) as u32).to_le_bytes());
+            for ch in 0..channels {
+                out.extend_from_slice(&value(i, ch).to_le_bytes());
+            }
+        }
+    } else {
+        let interval = ds.interval();
+        // nearest slot of the time grid for each sample
+        let slots: Vec<usize> = ds
+            .times
+            .iter()
+            .map(|t| ((t - t0 + interval / 2) / interval) as usize)
+            .collect();
+        let len = slots.last().map_or(0, |s| s + 1).max(ds.len());
+        let mut grid = vec![f32::NAN; len * channels];
+        for (i, slot) in slots.iter().enumerate() {
+            for ch in 0..channels {
+                grid[slot * channels + ch] = value(i, ch);
+            }
+        }
+        for v in grid {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    out
+}
+
+fn percent(value: f64) -> String {
+    format!("{value:.1}%")
+}
+
+fn bytes(value: Option<f64>) -> String {
+    value.map_or("-".into(), |v| format!("{v:.3}"))
+}
+
+fn median(mut values: Vec<f64>) -> f64 {
+    values.sort_by(f64::total_cmp);
+    match values.len() {
+        0 => f64::NAN,
+        n if n % 2 == 1 => values[n / 2],
+        n => (values[n / 2 - 1] + values[n / 2]) / 2.0,
+    }
+}
+
+fn markdown(rows: &[Row]) -> String {
+    let mut md = String::new();
+    for (title, other) in [
+        ("Sensor and meter data", false),
+        ("Other benchmark datasets (Elf, NAB)", true),
+    ] {
+        let _ = writeln!(md, "## {title}\n");
+        md.push_str(
+            "| Dataset | Ch. | Timestamps | Samples | Raw f32 | deflate 4 KiB | xz | LiTS | LiTS vs. raw |\n\
+             |---|--:|---|--:|--:|--:|--:|--:|--:|\n",
+        );
+        for r in rows.iter().filter(|r| other_benchmark(&r.name) == other) {
+            let _ = writeln!(
+                md,
+                "| {} | {}{} | {} | {} | {:.2} | {} | {} | {:.3} | {} |",
+                r.name,
+                r.channels,
+                if r.vector { " (vector)" } else { "" },
+                if r.irregular { "irregular" } else { "periodic" },
+                r.samples,
+                r.raw,
+                bytes(r.deflate),
+                bytes(r.xz),
+                r.lits,
+                percent(r.lits_percent()),
+            );
+        }
+        let lits = median(
+            rows.iter()
+                .filter(|r| other_benchmark(&r.name) == other)
+                .map(Row::lits_percent)
+                .collect(),
+        );
+        let _ = writeln!(
+            md,
+            "\nMedian size of LiTS compared to raw: {}\n",
+            percent(lits)
+        );
+    }
+
+    let relative =
+        |f: fn(&Row) -> f64| percent(median(rows.iter().map(|r| 100.0 * f(r) / r.lits).collect()));
+    let _ = writeln!(
+        md,
+        "## Block size and value format\n\n\
+         Size of LiTS compared to scaled integers with 1 KiB blocks (median of all datasets): \
+         256 B blocks {}, 4 KiB blocks {}, floats instead of scaled integers {}.\n",
+        relative(|r| r.lits_256),
+        relative(|r| r.lits_4k),
+        relative(|r| r.lits_f32),
+    );
+    md.push_str("| Dataset | 256 B | 1 KiB | 4 KiB | f32 (1 KiB) |\n|---|--:|--:|--:|--:|\n");
+    for r in rows {
+        let _ = writeln!(
+            md,
+            "| {} | {:.3} | {:.3} | {:.3} | {:.3} |",
+            r.name, r.lits_256, r.lits, r.lits_4k, r.lits_f32
+        );
+    }
+
+    md.push_str(
+        "\n## Vector vs. separate time series\n\n\
+         | Dataset | Ch. | Vector | Separate |\n|---|--:|--:|--:|\n",
+    );
+    for r in rows.iter().filter(|r| r.channels > 1) {
+        let _ = writeln!(
+            md,
+            "| {} | {} | {} | {} |",
+            r.name,
+            r.channels,
+            bytes(r.lits_vector),
+            bytes(r.lits_separate)
+        );
+    }
+    md
+}
+
+fn csv(rows: &[Row]) -> String {
+    let mut csv = String::from(
+        "dataset,group,timestamps,samples,channels,vector,raw_f32,deflate_4k,xz,lits,\
+         lits_256,lits_4k,lits_f32,lits_vector,lits_separate,lits_vs_raw_percent\n",
+    );
+    let opt = |v: Option<f64>| v.map_or(String::new(), |v| format!("{v:.4}"));
+    for r in rows {
+        let _ = writeln!(
+            csv,
+            "{},{},{},{},{},{},{:.4},{},{},{:.4},{:.4},{:.4},{:.4},{},{},{:.2}",
+            r.name,
+            if other_benchmark(&r.name) {
+                "other"
+            } else {
+                "sensor"
+            },
+            if r.irregular { "irregular" } else { "periodic" },
+            r.samples,
+            r.channels,
+            r.vector as u8,
+            r.raw,
+            opt(r.deflate),
+            opt(r.xz),
+            r.lits,
+            r.lits_256,
+            r.lits_4k,
+            r.lits_f32,
+            opt(r.lits_vector),
+            opt(r.lits_separate),
+            r.lits_percent(),
+        );
+    }
+    csv
 }
 
 fn csv_files(path: &Path) -> Result<Vec<PathBuf>, String> {
@@ -238,7 +412,11 @@ fn lits_file(
     let file = write_file(&writer.finish());
 
     let contents = read_file(&file).map_err(|e| e.to_string())?;
-    let samples: Vec<_> = contents.blocks.iter().flat_map(|b| &b.block.samples).collect();
+    let samples: Vec<_> = contents
+        .blocks
+        .iter()
+        .flat_map(|b| &b.block.samples)
+        .collect();
     if samples.len() != ds.len() || contents.skipped_bytes > 0 {
         return Err(format!("decoded {} of {} samples", samples.len(), ds.len()));
     }
@@ -261,8 +439,8 @@ fn lits(
     value: impl Fn(usize, usize) -> Value,
 ) -> Result<usize, String> {
     if vector {
-        let config = Config::new(ds.time_unit, ds.time_zone, format(0))
-            .with_channels(ds.channels.len());
+        let config =
+            Config::new(ds.time_unit, ds.time_zone, format(0)).with_channels(ds.channels.len());
         lits_file(ds, config, block_size, value)
     } else {
         (0..ds.channels.len())
@@ -298,13 +476,11 @@ fn lits_int(ds: &Dataset, vector: bool, block_size: usize) -> Result<usize, Stri
 }
 
 fn lits_float(ds: &Dataset) -> Result<usize, String> {
-    lits(ds, ds.vector, 1024, |_| ValueFormat::Float, |i, ch| {
-        ds.channels[ch].values[i].map_or(Value::Missing, |v| Value::Float(v as f32))
-    })
-}
-
-fn lits_double(ds: &Dataset) -> Result<usize, String> {
-    lits(ds, ds.vector, 1024, |_| ValueFormat::Double, |i, ch| {
-        ds.channels[ch].values[i].map_or(Value::Missing, Value::Double)
-    })
+    lits(
+        ds,
+        ds.vector,
+        1024,
+        |_| ValueFormat::Float,
+        |i, ch| ds.channels[ch].values[i].map_or(Value::Missing, |v| Value::Float(v as f32)),
+    )
 }

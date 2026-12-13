@@ -67,16 +67,17 @@ pub fn generate(dir: &Path, n: usize) -> Result<(), String> {
     }
     csv.save(dir, "synth-steps")?;
 
-    // room temperature with daily cycle and sensor noise, 0.1 °C resolution, every 10 s
-    let mut csv = Csv::new("time_s,temperature");
+    // 12-bit ADC readings of a slowly changing analog signal (e.g. a thermistor) with noise of
+    // about 1.5 LSB, every 1 s
+    let mut csv = Csv::new("time_s,adc");
     let mut drift = 0.0;
     for i in 0..n {
-        let t = 10.0 * i as f64;
-        drift = (drift + rng.normal(0.003)) * 0.9999;
-        let v = 21.0 + 1.5 * (2.0 * PI * t / 86400.0).sin() + drift + rng.normal(0.03);
-        csv.row(START + 10 * i as u64, &[format!("{v:.1}")]);
+        let t = i as f64;
+        drift = (drift + rng.normal(0.2)) * 0.999;
+        let v = 2048.0 + 300.0 * (2.0 * PI * t / 86400.0).sin() + drift + rng.normal(1.5);
+        csv.row(START + i as u64, &[format!("{}", v.round().clamp(0.0, 4095.0))]);
     }
-    csv.save(dir, "synth-temperature")?;
+    csv.save(dir, "synth-adc-noise")?;
 
     // energy meter in Wh every 15 minutes, no consumption at night
     let mut csv = Csv::new("time_s,energy");
@@ -116,8 +117,9 @@ pub fn generate(dir: &Path, n: usize) -> Result<(), String> {
     }
     csv.save(dir, "synth-ac-current")?;
 
-    // sensor with jitter of the timestamps and 5 % missing values, every 1 s
-    let mut csv = Csv::new("time_ms,pressure");
+    // sensor with jitter of the timestamps (marked as irregular) and 5 % missing values,
+    // about every 1 s
+    let mut csv = Csv::new("# irregular\ntime_ms,pressure");
     let mut v = 1013.25;
     for i in 0..n {
         let time = START * 1000 + 1000 * i as u64 + (rng.uniform() * 50.0) as u64;

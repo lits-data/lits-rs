@@ -47,12 +47,15 @@ def fetch(url, path, retries=3):
     raise RuntimeError(f"download of {url} failed")
 
 
-def write_csv(path, header, rows, vector=False):
+def write_csv(path, header, rows, vector=False, irregular=False):
     """Writes a CSV file in the common format. `vector` marks similar channels (same quantity
-    and unit), which are stored as one vector instead of separate time series."""
+    and unit), which are stored as one vector instead of separate time series. `irregular`
+    marks time series without a fixed sampling interval."""
     with open(path, "w", newline="") as f:
         if vector:
             f.write("# vector\n")
+        if irregular:
+            f.write("# irregular\n")
         f.write(",".join(header) + "\n")
         count = 0
         for row in rows:
@@ -163,13 +166,14 @@ def physionet_ecg(out, raw, record="100"):
 
 
 # time series of the datasets used for the evaluation of Chimp, Elf and ALP (copy in the Elf
-# repository), without POI and city coordinates and other data that isn't a time series
+# repository), without POI and city coordinates and other data that isn't a time series, and
+# without Air-sensor (normalized values with 17 significant digits without a physical
+# resolution) and Bitcoin-price (no measurement, needs more digits than a float provides)
 ELF_DATASETS = [
-    "Air-pressure", "Air-sensor", "Basel-temp", "Basel-wind", "Bird-migration",
-    "Bitcoin-price", "City-temp", "Dew-point-temp", "IR-bio-temp", "PM10-dust",
-    "Stocks-DE", "Stocks-UK", "Stocks-USA", "Wind-Speed",
+    "Air-pressure", "Basel-temp", "Basel-wind", "Bird-migration", "City-temp",
+    "Dew-point-temp", "IR-bio-temp", "PM10-dust", "Stocks-DE", "Stocks-UK", "Stocks-USA",
+    "Wind-Speed",
 ]
-
 
 def elf(out, raw):
     """Floating-point time series used in the evaluation of Chimp, Elf and ALP (weather,
@@ -188,7 +192,7 @@ def elf(out, raw):
 
 def intel_lab(out, raw, mote="31"):
     """Intel Berkeley Research Lab: wireless sensor network with 54 motes (2004), readings
-    about every 31 s with gaps and faulty sensors. Mote 31 has the most readings"""
+    about every 30 s with gaps and faulty sensors. Mote 31 has the most readings"""
     url = "https://db.csail.mit.edu/labdata/data.txt.gz"
     with gzip.open(fetch(url, raw / "intel-lab.txt.gz"), "rt") as f:
         # date time epoch moteid temperature humidity light voltage, missing values as
@@ -209,15 +213,17 @@ def intel_lab(out, raw, mote="31"):
         out / f"intel-lab-mote{mote}.csv",
         ["time_us", "temperature", "humidity", "light", "voltage"],
         sorted_rows,
+        irregular=True,
     )
 
 
 NAB_DATASETS = [
-    ("realKnownCause/machine_temperature_system_failure", "machine-temperature"),
-    ("realKnownCause/ambient_temperature_system_failure", "ambient-temperature"),
-    ("realKnownCause/nyc_taxi", "nyc-taxi"),
-    ("realAWSCloudwatch/ec2_cpu_utilization_24ae8d", "ec2-cpu"),
-    ("realTraffic/speed_6005", "traffic-speed"),
+    # (source, name, irregular timestamps)
+    ("realKnownCause/machine_temperature_system_failure", "machine-temperature", False),
+    ("realKnownCause/ambient_temperature_system_failure", "ambient-temperature", False),
+    ("realKnownCause/nyc_taxi", "nyc-taxi", False),
+    ("realAWSCloudwatch/ec2_cpu_utilization_24ae8d", "ec2-cpu", False),
+    ("realTraffic/speed_6005", "traffic-speed", True),
 ]
 
 
@@ -225,7 +231,7 @@ def nab(out, raw):
     """Numenta Anomaly Benchmark (NAB): real time series with anomalies (machine and room
     temperature, taxi passengers, server CPU utilization, traffic speed)"""
     base = "https://raw.githubusercontent.com/numenta/NAB/master/data/"
-    for source, name in NAB_DATASETS:
+    for source, name, irregular in NAB_DATASETS:
         path = fetch(f"{base}{source}.csv", raw / "nab" / f"{name}.csv")
         with open(path, newline="") as f:
             reader = csv.reader(f)
@@ -235,7 +241,7 @@ def nab(out, raw):
                 for r in reader
                 if len(r) >= 2
             ]
-        write_csv(out / f"nab-{name}.csv", ["time_s", "value"], rows)
+        write_csv(out / f"nab-{name}.csv", ["time_s", "value"], rows, irregular=irregular)
 
 
 AMPDS2_FILES = [

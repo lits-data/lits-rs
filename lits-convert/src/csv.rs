@@ -13,7 +13,8 @@
 //!
 //! By default, each value column is a separate time series. If the file contains the comment
 //! line `# vector`, all value columns are stored as one vector (only for similar data, e.g. the
-//! axes of an accelerometer).
+//! axes of an accelerometer). The comment line `# irregular` marks time series without a fixed
+//! sampling interval.
 
 use std::fs;
 use std::path::Path;
@@ -42,6 +43,8 @@ pub struct Dataset {
     pub duplicates: usize,
     /// All channels are stored as one vector
     pub vector: bool,
+    /// The time series has no fixed sampling interval
+    pub irregular: bool,
 }
 
 impl Dataset {
@@ -92,6 +95,7 @@ impl Dataset {
             csv: Vec::new(),
             duplicates: 0,
             vector: text.lines().any(|l| l.trim() == "# vector"),
+            irregular: text.lines().any(|l| l.trim() == "# irregular"),
         };
         ds.csv.extend_from_slice(header.as_bytes());
         ds.csv.push(b'\n');
@@ -141,29 +145,95 @@ impl Dataset {
         self.channels.iter().map(|c| c.decimals).max().unwrap_or(0)
     }
 
-    /// Returns true if all values can be stored as float (f32) without changing their decimal
-    /// value
-    pub fn fits_f32(&self) -> bool {
-        self.channels.iter().all(|ch| {
-            let scale = 10f64.powi(ch.decimals as i32);
-            (0..self.len()).all(|i| match ch.values[i] {
-                Some(v) => ch.scaled(i, ch.decimals) == Some((v as f32 as f64 * scale).round() as i64),
-                None => true,
+    /// Copy of the dataset with all values converted to float (f32), e.g. as stored by a
+    /// microcontroller. The values for the conversion to scaled integers are the shortest
+    /// decimal numbers which are converted to the same float.
+    pub fn to_f32(&self) -> Dataset {
+        let channels = self
+            .channels
+            .iter()
+            .map(|ch| {
+                let values: Vec<Option<f64>> = ch
+                    .values
+                    .iter()
+                    .map(|v| v.map(|v| v as f32 as f64))
+                    .collect();
+                // Display of f32 is the shortest representation without exponent
+                let text: Vec<Option<String>> = values
+                    .iter()
+                    .map(|v| {
+                        v.map(|v| format!("{}", v as f32))
+                            .map(|t| match t.as_str() {
+                                "-0" => "0".into(),
+                                _ => t,
+                            })
+                    })
+                    .collect();
+                let decimals = text
+                    .iter()
+                    .flatten()
+                    .map(|t| decimals(t))
+                    .max()
+                    .unwrap_or(0);
+                Channel {
+                    name: ch.name.clone(),
+                    decimals,
+                    values,
+                    text,
+                }
             })
-        })
+            .collect();
+        Dataset {
+            name: self.name.clone(),
+            time_unit: self.time_unit,
+            time_zone: self.time_zone,
+            times: self.times.clone(),
+            channels,
+            csv: self.csv.clone(),
+            duplicates: self.duplicates,
+            vector: self.vector,
+            irregular: self.irregular,
+        }
     }
 
-    /// Raw binary representation: 8 bytes timestamp and 8 bytes per value (f64, NaN for
-    /// missing values)
-    pub fn raw_binary(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(self.len() * (8 + 8 * self.channels.len()));
+    /// Reduces timestamps with a resolution finer than 1 ms to milliseconds (e.g. as stored by
+    /// a microcontroller with a 32-bit millisecond timestamp). Rows which get the same
+    /// timestamp as the previous row are dropped.
+    pub fn with_ms_timestamps(mut self) -> Dataset {
+        let TimeUnit::Seconds(n @ 4..) = self.time_unit else {
+            return self;
+        };
+        let divisor = 10u64.pow(u32::from(n) - 3);
+        let mut keep = Vec::with_capacity(self.len());
+        let mut times = Vec::with_capacity(self.len());
         for (i, t) in self.times.iter().enumerate() {
-            out.extend_from_slice(&t.to_le_bytes());
-            for ch in &self.channels {
-                out.extend_from_slice(&ch.values[i].unwrap_or(f64::NAN).to_le_bytes());
+            let t = t / divisor;
+            if times.last() != Some(&t) {
+                times.push(t);
+                keep.push(i);
             }
         }
-        out
+        self.duplicates += self.len() - times.len();
+        self.times = times;
+        self.time_unit = TimeUnit::Seconds(3);
+        for ch in &mut self.channels {
+            ch.values = keep.iter().map(|&i| ch.values[i]).collect();
+            ch.text = keep.iter().map(|&i| ch.text[i].clone()).collect();
+        }
+        self
+    }
+
+    /// Sampling interval of a periodic time series: the most frequent difference between
+    /// subsequent timestamps
+    pub fn interval(&self) -> u64 {
+        let mut counts = std::collections::HashMap::new();
+        for w in self.times.windows(2) {
+            *counts.entry(w[1] - w[0]).or_insert(0usize) += 1;
+        }
+        counts
+            .into_iter()
+            .max_by_key(|&(interval, count)| (count, std::cmp::Reverse(interval)))
+            .map_or(1, |(interval, _)| interval)
     }
 }
 
@@ -270,5 +340,20 @@ mod tests {
         assert_eq!(decimals, [8, 1, 10]);
         assert_eq!(ds.channels[0].scaled(0, 8), Some(7493588200));
         assert_eq!(ds.channels[2].scaled(0, 10), Some(-348389));
+    }
+
+    #[test]
+    fn float_values() {
+        let csv = "# irregular\ntime_n,a\n0,23.1\n1,45287.526\n3,-0.0\n4,\n";
+        let ds = Dataset::parse("test", csv, usize::MAX).unwrap();
+        assert!(ds.irregular && !ds.vector);
+        let f = ds.to_f32();
+        // 45287.526 is not representable as float, the nearest float is 45287.527...
+        assert_eq!(f.channels[0].decimals, 3);
+        assert_eq!(f.channels[0].scaled(0, 3), Some(23100));
+        assert_eq!(f.channels[0].scaled(1, 3), Some(45287527));
+        assert_eq!(f.channels[0].scaled(2, 3), Some(0));
+        assert_eq!(f.channels[0].scaled(3, 3), None);
+        assert_eq!(f.interval(), 1);
     }
 }

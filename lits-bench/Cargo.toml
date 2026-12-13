@@ -11,3 +11,4 @@ publish = false
 [dependencies]
 lits-codec = { path = "../lits-codec" }
 lits-convert = { path = "../lits-convert" }
+miniz_oxide = "0.9.1"
