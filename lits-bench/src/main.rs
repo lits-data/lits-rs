@@ -462,6 +462,21 @@ fn lits_int(ds: &Dataset, vector: bool, block_size: usize) -> Result<usize, Stri
             ds.channels[ch].decimals
         }
     };
+    // the scaled integers must represent exactly the same floats as the raw data
+    for (ch, channel) in ds.channels.iter().enumerate() {
+        for (i, v) in channel.values.iter().enumerate() {
+            let scaled = channel.scaled(i, decimals(ch));
+            let restored = scaled.map(|s| decimal(s, decimals(ch)).parse::<f32>());
+            if restored != v.map(|v| Ok(v as f32)) {
+                return Err(format!(
+                    "{}, sample {i}: {v:?} not exactly represented by scaled integer {scaled:?} \
+                     with {} decimal places",
+                    channel.name,
+                    decimals(ch)
+                ));
+            }
+        }
+    }
     lits(
         ds,
         vector,
@@ -475,6 +490,15 @@ fn lits_int(ds: &Dataset, vector: bool, block_size: usize) -> Result<usize, Stri
     )
 }
 
+/// Integer scaled with 10^decimals as decimal number, e.g. `-5` with 2 decimal places as
+/// `-0.05`
+fn decimal(scaled: i64, decimals: u32) -> String {
+    let digits = format!("{:0>width$}", scaled.unsigned_abs(), width = decimals as usize + 1);
+    let (int, frac) = digits.split_at(digits.len() - decimals as usize);
+    let sign = if scaled < 0 { "-" } else { "" };
+    format!("{sign}{int}.{frac}")
+}
+
 fn lits_float(ds: &Dataset) -> Result<usize, String> {
     lits(
         ds,
@@ -483,4 +507,18 @@ fn lits_float(ds: &Dataset) -> Result<usize, String> {
         |_| ValueFormat::Float,
         |i, ch| ds.channels[ch].values[i].map_or(Value::Missing, |v| Value::Float(v as f32)),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decimal_numbers() {
+        assert_eq!(decimal(2310, 2), "23.10");
+        assert_eq!(decimal(-5, 2), "-0.05");
+        assert_eq!(decimal(7, 0), "7.");
+        assert_eq!(decimal(0, 3), "0.000");
+        assert_eq!("7.".parse::<f32>(), Ok(7.0));
+    }
 }
