@@ -93,6 +93,28 @@ fn other_benchmark(name: &str) -> bool {
     name.starts_with("elf-") || name.starts_with("nab-")
 }
 
+/// Datasets with more decimal places than the resolution of the measurement (calculated,
+/// averaged or calibrated values). They are used as published, but marked in the results,
+/// because rounding to the actual resolution would reduce the size of LiTS considerably.
+const EXCESS_DIGITS: &[&str] = &[
+    // model data with 6-10 decimal places, e.g. 1.9005287 °C
+    "elf-basel-temp",
+    "elf-basel-wind",
+    // values converted from raw sensor readings with 4-7 decimal places, e.g. temperature
+    // steps of 0.0098 °C
+    "intel-lab-mote31",
+    // averages with up to 8 decimal places
+    "nab-ambient-temperature",
+    "nab-machine-temperature",
+    // calibrated accelerations with 5 decimal places, the resolution of the sensor is about
+    // 0.04 m/s^2
+    "uci-pamap2-101-acc-hand",
+];
+
+fn excess_digits(name: &str) -> bool {
+    EXCESS_DIGITS.contains(&name)
+}
+
 fn run(args: &[String]) -> Result<(), String> {
     let mut max_rows = 500_000;
     let mut external = true;
@@ -262,8 +284,9 @@ fn markdown(rows: &[Row]) -> String {
         for r in rows.iter().filter(|r| other_benchmark(&r.name) == other) {
             let _ = writeln!(
                 md,
-                "| {} | {}{} | {} | {} | {:.2} | {} | {} | {:.3} | {} |",
+                "| {}{} | {}{} | {} | {} | {:.2} | {} | {} | {:.3} | {} |",
                 r.name,
+                if excess_digits(&r.name) { " *" } else { "" },
                 r.channels,
                 if r.vector { " (vector)" } else { "" },
                 if r.irregular { "irregular" } else { "periodic" },
@@ -286,6 +309,16 @@ fn markdown(rows: &[Row]) -> String {
             "\nMedian size of LiTS compared to raw: {}\n",
             percent(lits)
         );
+        if rows
+            .iter()
+            .any(|r| other_benchmark(&r.name) == other && excess_digits(&r.name))
+        {
+            md.push_str(
+                "\\* Values with more decimal places than the resolution of the measurement \
+                 (used as published, rounding to the actual resolution would reduce the size \
+                 of LiTS)\n\n",
+            );
+        }
     }
 
     let relative =
@@ -327,20 +360,21 @@ fn markdown(rows: &[Row]) -> String {
 
 fn csv(rows: &[Row]) -> String {
     let mut csv = String::from(
-        "dataset,group,timestamps,samples,channels,vector,raw_f32,deflate_4k,xz,lits,\
+        "dataset,group,excess_digits,timestamps,samples,channels,vector,raw_f32,deflate_4k,xz,lits,\
          lits_256,lits_4k,lits_f32,lits_vector,lits_separate,lits_vs_raw_percent\n",
     );
     let opt = |v: Option<f64>| v.map_or(String::new(), |v| format!("{v:.4}"));
     for r in rows {
         let _ = writeln!(
             csv,
-            "{},{},{},{},{},{},{:.4},{},{},{:.4},{:.4},{:.4},{:.4},{},{},{:.2}",
+            "{},{},{},{},{},{},{},{:.4},{},{},{:.4},{:.4},{:.4},{:.4},{},{},{:.2}",
             r.name,
             if other_benchmark(&r.name) {
                 "other"
             } else {
                 "sensor"
             },
+            excess_digits(&r.name) as u8,
             if r.irregular { "irregular" } else { "periodic" },
             r.samples,
             r.channels,

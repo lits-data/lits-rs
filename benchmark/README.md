@@ -16,8 +16,8 @@ All commands are run from the root directory of the repository.
     cargo run --release --bin lits-bench -- run --csv benchmark/results/results.csv benchmark/data \
         > benchmark/results/results.md
 
-    # create a chart from the results (requires matplotlib)
-    python3 benchmark/plot.py benchmark/results/results.csv benchmark/results/results.svg
+    # create charts from the results, one per group of datasets (requires matplotlib)
+    python3 benchmark/plot.py benchmark/results/results.csv benchmark/results
 
 All datasets are stored in `benchmark/data` (not part of the repository). Downloads are cached in `benchmark/data/raw` (about 850 MB in total, mostly PAMAP2 with 660 MB and AMPds2 with 130 MB). Files in the `data` directory of the repository are only read.
 
@@ -25,7 +25,9 @@ The results in `benchmark/results` are part of the repository, so that the effec
 
 ## Current results
 
-![Benchmark results](results/results.svg)
+![Benchmark results: sensor and meter data](results/results-sensor.svg)
+
+![Benchmark results: other benchmark datasets](results/results-other.svg)
 
 The tables with all results (incl. block sizes and vectors vs. separate time series) are in [results/results.md](results/results.md).
 
@@ -77,6 +79,6 @@ All methods store the same data: each value is converted to a float (f32), as a 
 
 The detail tables show LiTS with blocks of 256 B and 4 KiB, with values as floats instead of scaled integers, and with all channels stored as one vector (with a common scaling factor) or as separate time series (each with its own scaling factor). All other LiTS results use the layout of the dataset (vector or separate time series). The sizes of separate time series are summed up.
 
-For the scaled integers, the decimal places are taken from the shortest decimal representation of each float (e.g. `23.1` for the float nearest to 23.1), so the scaled integers represent exactly the same values as the floats. Values in the source data with more digits than a float provides (e.g. large counters) are therefore rounded in the same way for all methods. Apart from this, the values are used as published, even if they have more decimal places than the resolution of the measurement.
+For the scaled integers, the decimal places are taken from the shortest decimal representation of each float (e.g. `23.1` for the float nearest to 23.1), so the scaled integers represent exactly the same values as the floats. Values in the source data with more digits than a float provides (e.g. large counters) are therefore rounded in the same way for all methods. Apart from this, the values are used as published, even if they have more decimal places than the resolution of the measurement. Such datasets (calculated, averaged or calibrated values, see `EXCESS_DIGITS` in `lits-bench/src/main.rs`) are marked with `*` in the results, because rounding to the actual resolution would reduce the size of LiTS considerably.
 
 LiTS files include the file framing (magic bytes, end of block marker and CRC). Each LiTS file is decoded again and compared with the input values.

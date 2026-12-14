@@ -6,7 +6,7 @@
 | ampds2-gas | 3 | periodic | 500000 | 4.00 | 0.176 | 0.083 | 0.122 | 3.0% |
 | ampds2-water | 3 | periodic | 500000 | 4.00 | 0.299 | 0.156 | 0.335 | 8.4% |
 | dwd-00433-10min | 4 | periodic | 79200 | 4.00 | 1.726 | 0.955 | 0.609 | 15.2% |
-| intel-lab-mote31 | 4 | irregular | 65694 | 5.00 | 2.043 | 1.376 | 3.913 | 78.3% |
+| intel-lab-mote31 * | 4 | irregular | 65694 | 5.00 | 2.043 | 1.376 | 3.913 | 78.3% |
 | local-daily-min-temperatures | 1 | periodic | 3650 | 4.00 | 1.813 | 1.278 | 1.023 | 25.6% |
 | local-electricity | 1 | periodic | 8511 | 4.06 | 0.275 | 0.168 | 0.193 | 4.8% |
 | local-temp-humidity | 1 | periodic | 8511 | 4.06 | 0.627 | 0.396 | 0.413 | 10.2% |
@@ -20,18 +20,20 @@
 | synth-switch | 1 | periodic | 100000 | 4.00 | 0.046 | 0.025 | 0.028 | 0.7% |
 | uci-air-quality | 13 | periodic | 9357 | 4.00 | 2.292 | 1.422 | 1.046 | 26.1% |
 | uci-household-power | 7 | periodic | 500000 | 4.00 | 1.335 | 0.673 | 0.551 | 13.8% |
-| uci-pamap2-101-acc-hand | 3 (vector) | periodic | 376417 | 4.00 | 3.533 | 2.868 | 4.483 | 112.1% |
+| uci-pamap2-101-acc-hand * | 3 (vector) | periodic | 376417 | 4.00 | 3.533 | 2.868 | 4.483 | 112.1% |
 | uci-pamap2-101 | 4 | periodic | 376417 | 4.00 | 0.085 | 0.027 | 0.083 | 2.1% |
 
 Median size of LiTS compared to raw: 15.1%
+
+\* Values with more decimal places than the resolution of the measurement (used as published, rounding to the actual resolution would reduce the size of LiTS)
 
 ## Other benchmark datasets (Elf, NAB)
 
 | Dataset | Ch. | Timestamps | Samples | Raw f32 | deflate 4 KiB | xz | LiTS | LiTS vs. raw |
 |---|--:|---|--:|--:|--:|--:|--:|--:|
 | elf-air-pressure | 1 | periodic | 100001 | 4.00 | 2.105 | 1.469 | 1.340 | 33.5% |
-| elf-basel-temp | 1 | periodic | 100001 | 4.00 | 2.727 | 1.590 | 4.613 | 115.3% |
-| elf-basel-wind | 1 | periodic | 100000 | 4.00 | 2.799 | 1.499 | 3.941 | 98.5% |
+| elf-basel-temp * | 1 | periodic | 100001 | 4.00 | 2.727 | 1.590 | 4.613 | 115.3% |
+| elf-basel-wind * | 1 | periodic | 100000 | 4.00 | 2.799 | 1.499 | 3.941 | 98.5% |
 | elf-bird-migration | 1 | periodic | 89867 | 4.00 | 2.368 | 1.684 | 1.975 | 49.4% |
 | elf-city-temp | 1 | periodic | 100001 | 4.00 | 1.396 | 0.900 | 0.951 | 23.8% |
 | elf-dew-point-temp | 1 | periodic | 100001 | 4.00 | 2.299 | 1.449 | 1.157 | 28.9% |
@@ -41,13 +43,15 @@ Median size of LiTS compared to raw: 15.1%
 | elf-stocks-uk | 1 | periodic | 100002 | 4.00 | 1.414 | 0.891 | 1.138 | 28.4% |
 | elf-stocks-usa | 1 | periodic | 100002 | 4.00 | 1.394 | 0.897 | 0.690 | 17.3% |
 | elf-wind-speed | 1 | periodic | 100000 | 4.00 | 1.283 | 0.731 | 0.762 | 19.0% |
-| nab-ambient-temperature | 1 | periodic | 7267 | 4.34 | 3.307 | 2.828 | 2.957 | 68.1% |
+| nab-ambient-temperature * | 1 | periodic | 7267 | 4.34 | 3.307 | 2.828 | 2.957 | 68.1% |
 | nab-ec2-cpu | 1 | periodic | 4032 | 4.00 | 0.596 | 0.402 | 1.140 | 28.5% |
-| nab-machine-temperature | 1 | periodic | 22695 | 4.00 | 3.356 | 2.882 | 3.388 | 84.7% |
+| nab-machine-temperature * | 1 | periodic | 22695 | 4.00 | 3.356 | 2.882 | 3.388 | 84.7% |
 | nab-nyc-taxi | 1 | periodic | 10320 | 4.00 | 2.713 | 1.962 | 1.756 | 43.9% |
 | nab-traffic-speed | 1 | irregular | 2500 | 8.00 | 3.991 | 2.694 | 1.855 | 23.2% |
 
 Median size of LiTS compared to raw: 28.5%
+
+\* Values with more decimal places than the resolution of the measurement (used as published, rounding to the actual resolution would reduce the size of LiTS)
 
 ## Block size and value format
 
