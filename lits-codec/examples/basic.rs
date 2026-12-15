@@ -11,9 +11,13 @@ use lits_codec::{
 
 fn main() -> Result<(), lits_codec::Error> {
     // temperature in 0.1 °C, timestamps in seconds since the Unix epoch, local time UTC+01:00
-    let config = Config::new(TimeUnit::Seconds(0), TimeZone::Offset(4), ValueFormat::IntBase10(-1))
-        .with_metadata(ext::NAME, "Temperature")
-        .with_metadata(ext::UNIT, "Cel");
+    let config = Config::new(
+        TimeUnit::Seconds(0),
+        TimeZone::Offset(4),
+        ValueFormat::IntBase10(-1),
+    )
+    .with_metadata(ext::NAME, "Temperature")
+    .with_metadata(ext::UNIT, "Cel");
 
     // blocks of at most 1024 bytes
     let mut writer = Writer::new(config, 1024)?;

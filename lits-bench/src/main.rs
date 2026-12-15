@@ -527,7 +527,11 @@ fn lits_int(ds: &Dataset, vector: bool, block_size: usize) -> Result<usize, Stri
 /// Integer scaled with 10^decimals as decimal number, e.g. `-5` with 2 decimal places as
 /// `-0.05`
 fn decimal(scaled: i64, decimals: u32) -> String {
-    let digits = format!("{:0>width$}", scaled.unsigned_abs(), width = decimals as usize + 1);
+    let digits = format!(
+        "{:0>width$}",
+        scaled.unsigned_abs(),
+        width = decimals as usize + 1
+    );
     let (int, frac) = digits.split_at(digits.len() - decimals as usize);
     let sign = if scaled < 0 { "-" } else { "" };
     format!("{sign}{int}.{frac}")

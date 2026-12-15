@@ -116,7 +116,19 @@ mod tests {
     #[test]
     fn roundtrip() {
         for bits in [4, 5, 7] {
-            for value in [0, 1, 15, 16, 31, 32, 127, 128, 300, u32::MAX as u64, u64::MAX] {
+            for value in [
+                0,
+                1,
+                15,
+                16,
+                31,
+                32,
+                127,
+                128,
+                300,
+                u32::MAX as u64,
+                u64::MAX,
+            ] {
                 let mut out = Vec::new();
                 write_tagged(&mut out, 0, bits, value);
                 assert_eq!(out.len(), tagged_len(bits, value));
@@ -130,7 +142,10 @@ mod tests {
     #[test]
     fn reject_invalid() {
         // not minimal
-        assert_eq!(read_tagged(&[0xA0, 0x00], &mut 0, INT_BITS), Err(Error::InvalidVarint));
+        assert_eq!(
+            read_tagged(&[0xA0, 0x00], &mut 0, INT_BITS),
+            Err(Error::InvalidVarint)
+        );
         // too long
         let data = [0xFF; 12];
         assert_eq!(read_plain(&data, &mut 0), Err(Error::InvalidVarint));

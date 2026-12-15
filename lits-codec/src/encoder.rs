@@ -91,7 +91,9 @@ impl Config {
         }
         for e in &self.metadata {
             if e.kind == ext::END || ext::is_critical(e.kind) {
-                return Err(Error::InvalidConfig("metadata must be ancillary extensions"));
+                return Err(Error::InvalidConfig(
+                    "metadata must be ancillary extensions",
+                ));
             }
         }
         Ok(())
@@ -228,7 +230,13 @@ impl BlockEncoder {
         if !self.started {
             return 0;
         }
-        let rle_len = |rle: u64| if rle > 0 { tagged_len(RLE_BITS, rle) } else { 0 };
+        let rle_len = |rle: u64| {
+            if rle > 0 {
+                tagged_len(RLE_BITS, rle)
+            } else {
+                0
+            }
+        };
         let mut len = self.header_bytes.len() + self.data.len();
         // pending values are written individually when the block is finished
         let mut rle = self.rle;
@@ -279,7 +287,11 @@ impl BlockEncoder {
         } else {
             0
         };
-        let mut len = if dd != 0 { tagged_len(TIME_BITS, zigzag(dd)) } else { 0 };
+        let mut len = if dd != 0 {
+            tagged_len(TIME_BITS, zigzag(dd))
+        } else {
+            0
+        };
         for (ch, value) in self.channels.iter().zip(values) {
             let format = self.header.value_format;
             let (kind, _, _) = encode_value(format, &mut ch.clone(), &self.strings, value);
@@ -373,7 +385,12 @@ impl BlockEncoder {
         self.flush_rle();
         let slots: Vec<Slot> = self.queue.drain(..).collect();
         if slots[0].dd != 0 {
-            write_tagged(&mut self.data, TAG_TIME_VALUE, TIME_BITS, zigzag(slots[0].dd));
+            write_tagged(
+                &mut self.data,
+                TAG_TIME_VALUE,
+                TIME_BITS,
+                zigzag(slots[0].dd),
+            );
         }
         self.data.push(TAG_PACKED | (width - 1) as u8);
         let mut acc: u128 = 0;
@@ -534,7 +551,10 @@ fn matches_format(format: ValueFormat, value: &Value) -> bool {
     matches!(
         (format, value),
         (_, Value::Missing)
-            | (ValueFormat::IntBase2(_) | ValueFormat::IntBase10(_), Value::Int(_))
+            | (
+                ValueFormat::IntBase2(_) | ValueFormat::IntBase10(_),
+                Value::Int(_)
+            )
             | (ValueFormat::Bool, Value::Bool(_))
             | (ValueFormat::Float, Value::Float(_))
             | (ValueFormat::Double, Value::Double(_))
@@ -617,7 +637,9 @@ impl Writer {
                 self.finish_block()?;
             }
             if !self.current.has_room(time, values, self.max_block_size) {
-                return Err(Error::InvalidConfig("maximum block size too small for a sample"));
+                return Err(Error::InvalidConfig(
+                    "maximum block size too small for a sample",
+                ));
             }
         }
         self.current.push(time, values)?;
@@ -653,13 +675,19 @@ mod tests {
 
     #[test]
     fn finish_len_is_exact() {
-        let config = Config::new(TimeUnit::Seconds(0), TimeZone::Unknown, ValueFormat::SInt(8))
-            .with_channels(2);
+        let config = Config::new(
+            TimeUnit::Seconds(0),
+            TimeZone::Unknown,
+            ValueFormat::SInt(8),
+        )
+        .with_channels(2);
         let mut enc = BlockEncoder::new(&config, true).unwrap();
         let mut state = 1u64;
         let mut t = 1000;
         for i in 0..2000 {
-            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             let r = state >> 33;
             t += if r.is_multiple_of(13) { 1 + r % 5 } else { 3 };
             let value = |shift: u64| match (r >> shift) % 10 {
@@ -668,7 +696,11 @@ mod tests {
                 _ => Value::Int(((r >> (shift + 4)) % 9) as i64 - 4 + i / 50),
             };
             enc.push(t, &[value(0), value(8)]).unwrap();
-            assert_eq!(enc.clone().finish().unwrap().len(), enc.finish_len(), "sample {i}");
+            assert_eq!(
+                enc.clone().finish().unwrap().len(),
+                enc.finish_len(),
+                "sample {i}"
+            );
         }
     }
 
@@ -689,12 +721,22 @@ mod tests {
             let mut state = 1u64;
             let mut t = 1000;
             for i in 0..3000i64 {
-                state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
                 let r = state >> 33;
-                t += if r.is_multiple_of(17) { 1 + r % 100 } else { 10 };
+                t += if r.is_multiple_of(17) {
+                    1 + r % 100
+                } else {
+                    10
+                };
                 let value = |shift: u64| {
                     let x = (r >> shift) % 16;
-                    let step = if x > 13 { 1 << (r % 40) } else { (x % 5) as i64 - 2 };
+                    let step = if x > 13 {
+                        1 << (r % 40)
+                    } else {
+                        (x % 5) as i64 - 2
+                    };
                     match (x, format) {
                         (0, _) => Value::Missing,
                         (1..=6, ValueFormat::Utf8String) => Value::Str("idle".into()),
@@ -716,7 +758,10 @@ mod tests {
                 enc.push(t, &values).unwrap();
                 // the header added with the first sample is considered separately in has_room()
                 let after = enc.finish_len();
-                assert!(!started || after <= before + bound, "{format:?}, sample {i}");
+                assert!(
+                    !started || after <= before + bound,
+                    "{format:?}, sample {i}"
+                );
             }
         }
     }
@@ -733,7 +778,11 @@ mod tests {
 
     #[test]
     fn rle_and_time_tags() {
-        let config = Config::new(TimeUnit::Seconds(0), TimeZone::Relative, ValueFormat::SInt(8));
+        let config = Config::new(
+            TimeUnit::Seconds(0),
+            TimeZone::Relative,
+            ValueFormat::SInt(8),
+        );
         let mut enc = BlockEncoder::new(&config, false).unwrap();
         for t in 0..5 {
             enc.push(100 + t * 10, &[Value::Int(0)]).unwrap();
@@ -743,15 +792,15 @@ mod tests {
         assert_eq!(
             block,
             [
-                0x20,       // version 1, seconds
-                0xFE,       // relative time, no extensions
-                0x07,       // i64
-                100,        // StartTime
-                0x01,       // first sample unchanged
+                0x20, // version 1, seconds
+                0xFE, // relative time, no extensions
+                0x07, // i64
+                100,  // StartTime
+                0x01, // first sample unchanged
                 0x54, 0x01, // interval changed by +10
-                0x03,       // 3 times unchanged
+                0x03, // 3 times unchanged
                 0x74, 0x06, // interval changed by +50 ...
-                0x82,       // ... value +1
+                0x82, // ... value +1
             ]
         );
     }

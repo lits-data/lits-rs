@@ -84,7 +84,10 @@ fn run_encode(input: &str, output: &str, options: &[String]) -> Result<(), Strin
         total as f64 / values as f64,
     );
     if ds.duplicates > 0 {
-        println!("{} rows with duplicate timestamps were dropped", ds.duplicates);
+        println!(
+            "{} rows with duplicate timestamps were dropped",
+            ds.duplicates
+        );
     }
     Ok(())
 }

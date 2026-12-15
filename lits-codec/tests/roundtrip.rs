@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use lits_codec::{
-    decode_block, ext, read_file, read_message, write_file, write_message, BlockEncoder, Config, Error, TimeUnit, TimeZone,
-    Value, ValueFormat, Writer,
+    decode_block, ext, read_file, read_message, write_file, write_message, BlockEncoder, Config,
+    Error, TimeUnit, TimeZone, Value, ValueFormat, Writer,
 };
 
 /// Simple deterministic pseudo-random number generator
@@ -10,7 +10,10 @@ struct Lcg(u64);
 
 impl Lcg {
     fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         self.0 >> 33
     }
 
@@ -43,14 +46,27 @@ fn roundtrip(config: &Config, samples: &[(u64, Vec<Value>)]) -> Vec<u8> {
 #[test]
 fn spec_example_packed_group() {
     let block = [
-        0x20, 0x80, 0x07, 0x00, // header: seconds, relative, i64, StartTime 0
+        0x20,
+        0x80,
+        0x07,
+        0x00, // header: seconds, relative, i64, StartTime 0
         0x01, // t = 0: value 0
         0x42, // t = 1: interval changed by +1, value unchanged
-        0b1100_0010, 0b0000_1100, 0b0011_1100, 0b1001_0101, // packed group
+        0b1100_0010,
+        0b0000_1100,
+        0b0011_1100,
+        0b1001_0101, // packed group
     ];
     let decoded = decode_block(&block).unwrap();
-    let values: Vec<_> = decoded.samples.iter().map(|s| s.values[0].clone()).collect();
-    let expected: Vec<_> = [0, 0, 2, 1, 1, 4, 2, 3, 0, 2].into_iter().map(Value::Int).collect();
+    let values: Vec<_> = decoded
+        .samples
+        .iter()
+        .map(|s| s.values[0].clone())
+        .collect();
+    let expected: Vec<_> = [0, 0, 2, 1, 1, 4, 2, 3, 0, 2]
+        .into_iter()
+        .map(Value::Int)
+        .collect();
     assert_eq!(values, expected);
     assert_eq!(decoded.samples.last().unwrap().time, 9);
 }
@@ -85,7 +101,12 @@ fn spec_example_vectors() {
 fn noisy_integers_use_packed_groups() {
     let mut rng = Lcg(1);
     let samples: Vec<_> = (0..1000)
-        .map(|i| (1_700_000_000 + i * 10, vec![Value::Int(1000 + rng.range(7) - 3)]))
+        .map(|i| {
+            (
+                1_700_000_000 + i * 10,
+                vec![Value::Int(1000 + rng.range(7) - 3)],
+            )
+        })
         .collect();
     let block = roundtrip(&config(ValueFormat::IntBase10(-1)), &samples);
     // packed with 3 bits per delta, individually at least 1 byte per sample
@@ -136,7 +157,11 @@ fn delta_zero_for_valid_value_is_accepted() {
     // value 5, interval +1, delta 0 (equivalent to RLE 1), RLE 1
     let block = [0x20, 0x80, 0x07, 0x00, 0x8A, 0x42, 0x80, 0x01];
     let decoded = decode_block(&block).unwrap();
-    let values: Vec<_> = decoded.samples.iter().map(|s| s.values[0].clone()).collect();
+    let values: Vec<_> = decoded
+        .samples
+        .iter()
+        .map(|s| s.values[0].clone())
+        .collect();
     assert_eq!(values, [5, 5, 5, 5].map(Value::Int));
 }
 
@@ -213,7 +238,11 @@ fn fixed_width_integers() {
         let samples: Vec<_> = (0..300)
             .map(|i| {
                 counter = counter.wrapping_add(rng.range(5) as u64) & mask;
-                let value = if rng.range(10) == 0 { Value::Missing } else { Value::UInt(counter) };
+                let value = if rng.range(10) == 0 {
+                    Value::Missing
+                } else {
+                    Value::UInt(counter)
+                };
                 (i, vec![value])
             })
             .collect();
@@ -257,7 +286,11 @@ fn fixed_width_integer_out_of_range_is_rejected() {
 #[test]
 fn bit_fields() {
     for size in [1u8, 2, 4, 8] {
-        let mask = if size == 8 { u64::MAX } else { (1 << (8 * size)) - 1 };
+        let mask = if size == 8 {
+            u64::MAX
+        } else {
+            (1 << (8 * size)) - 1
+        };
         let mut rng = Lcg(size.into());
         let mut flags = 0u64;
         let samples: Vec<_> = (0..300)
@@ -281,14 +314,22 @@ fn bit_fields() {
 
 #[test]
 fn bit_field_after_missing_value() {
-    let samples: Vec<_> = [Value::Bits(5), Value::Missing, Value::Bits(5), Value::Bits(5)]
-        .into_iter()
-        .enumerate()
-        .map(|(i, v)| (i as u64, vec![v]))
-        .collect();
+    let samples: Vec<_> = [
+        Value::Bits(5),
+        Value::Missing,
+        Value::Bits(5),
+        Value::Bits(5),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, v)| (i as u64, vec![v]))
+    .collect();
     let block = roundtrip(&config(ValueFormat::Bits(2)), &samples);
     // value 5, interval changed and missing, XOR of 0 (no remaining bytes), repetition 1
-    assert_eq!(block[block.len() - 6..], [0x90, 0x05, 0x62, 0xFF, 0x82, 0x01]);
+    assert_eq!(
+        block[block.len() - 6..],
+        [0x90, 0x05, 0x62, 0xFF, 0x82, 0x01]
+    );
 }
 
 #[test]
@@ -324,19 +365,34 @@ fn strings() {
         .collect();
     let block = roundtrip(&config(ValueFormat::Utf8String), &samples);
     // every string literal is stored only once
-    let count = |w: &str| block.windows(w.len()).filter(|x| *x == w.as_bytes()).count();
+    let count = |w: &str| {
+        block
+            .windows(w.len())
+            .filter(|x| *x == w.as_bytes())
+            .count()
+    };
     assert_eq!(count("v1.0.1"), 1);
 }
 
 #[test]
 fn binary_data() {
     // incl. zero bytes and invalid UTF-8
-    let values: [&[u8]; 5] = [&[0x00], &[0xFF, 0xFE, 0x00, 0x01], &[], &[0xC3, 0x28], &[0xAB; 40]];
+    let values: [&[u8]; 5] = [
+        &[0x00],
+        &[0xFF, 0xFE, 0x00, 0x01],
+        &[],
+        &[0xC3, 0x28],
+        &[0xAB; 40],
+    ];
     let mut rng = Lcg(6);
     let samples: Vec<_> = (0..300)
         .map(|i| {
             let b = values[rng.range(values.len() as u64) as usize];
-            let value = if b.is_empty() { Value::Missing } else { Value::Bytes(b.to_vec()) };
+            let value = if b.is_empty() {
+                Value::Missing
+            } else {
+                Value::Bytes(b.to_vec())
+            };
             (i * 60, vec![value])
         })
         .collect();
@@ -452,7 +508,10 @@ fn file_roundtrip() {
     assert_eq!(contents.skipped_bytes, 0);
     assert!(contents.blocks.iter().all(|b| b.verified));
     // metadata only in the first block
-    assert_eq!(contents.blocks[0].block.header.metadata_str(ext::NAME), Some("Temperature"));
+    assert_eq!(
+        contents.blocks[0].block.header.metadata_str(ext::NAME),
+        Some("Temperature")
+    );
     assert!(contents.blocks[1].block.header.metadata.is_empty());
     // timestamps are continuous across blocks
     let times: Vec<u64> = contents
@@ -516,8 +575,14 @@ fn maximum_block_size() {
             samples.push((t, values));
         }
         let blocks = writer.finish();
-        assert!(blocks.iter().all(|b| b.len() <= max), "block larger than {max} bytes");
-        let decoded: Vec<_> = blocks.iter().flat_map(|b| decode_block(b).unwrap().samples).collect();
+        assert!(
+            blocks.iter().all(|b| b.len() <= max),
+            "block larger than {max} bytes"
+        );
+        let decoded: Vec<_> = blocks
+            .iter()
+            .flat_map(|b| decode_block(b).unwrap().samples)
+            .collect();
         assert_eq!(decoded.len(), samples.len());
         for (d, (t, v)) in decoded.iter().zip(&samples) {
             assert_eq!((d.time, &d.values), (*t, v));
@@ -538,7 +603,8 @@ fn bad_magic() {
 #[test]
 fn message_roundtrip() {
     let (blocks, n) = test_blocks();
-    let count = |blocks: &[lits_codec::Block]| blocks.iter().map(|b| b.samples.len()).sum::<usize>();
+    let count =
+        |blocks: &[lits_codec::Block]| blocks.iter().map(|b| b.samples.len()).sum::<usize>();
 
     // plain framing: single block without any framing overhead, multiple blocks separated by 0x00
     let single = write_message(&blocks[..1]);

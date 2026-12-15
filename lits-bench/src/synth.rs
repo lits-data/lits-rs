@@ -75,7 +75,10 @@ pub fn generate(dir: &Path, n: usize) -> Result<(), String> {
         let t = i as f64;
         drift = (drift + rng.normal(0.2)) * 0.999;
         let v = 2048.0 + 300.0 * (2.0 * PI * t / 86400.0).sin() + drift + rng.normal(1.5);
-        csv.row(START + i as u64, &[format!("{}", v.round().clamp(0.0, 4095.0))]);
+        csv.row(
+            START + i as u64,
+            &[format!("{}", v.round().clamp(0.0, 4095.0))],
+        );
     }
     csv.save(dir, "synth-adc-noise")?;
 
@@ -113,7 +116,10 @@ pub fn generate(dir: &Path, n: usize) -> Result<(), String> {
         }
         let t = i as f64 / 1600.0;
         let v = amplitude * (2.0 * PI * 50.0 * t).sin() + rng.normal(2.0);
-        csv.row(START * 1_000_000 + 625 * i as u64, &[format!("{}", v.round())]);
+        csv.row(
+            START * 1_000_000 + 625 * i as u64,
+            &[format!("{}", v.round())],
+        );
     }
     csv.save(dir, "synth-ac-current")?;
 

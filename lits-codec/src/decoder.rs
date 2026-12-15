@@ -241,10 +241,10 @@ impl Decoder {
         }
         match self.format {
             ValueFormat::IntBase2(_)
-        | ValueFormat::IntBase10(_)
-        | ValueFormat::UInt(_)
-        | ValueFormat::SInt(_)
-        | ValueFormat::Bool => {
+            | ValueFormat::IntBase10(_)
+            | ValueFormat::UInt(_)
+            | ValueFormat::SInt(_)
+            | ValueFormat::Bool => {
                 if b == MISSING {
                     *pos += 1;
                     self.channels[self.ch].missing = true;
@@ -266,7 +266,9 @@ impl Decoder {
                 let size = xor_size(self.format);
                 let (leading, trailing) = xor_lengths(b, size)?;
                 let n = (size - leading - trailing) as usize;
-                let bytes = data.get(*pos + 1..*pos + 1 + n).ok_or(Error::UnexpectedEnd)?;
+                let bytes = data
+                    .get(*pos + 1..*pos + 1 + n)
+                    .ok_or(Error::UnexpectedEnd)?;
                 *pos += 1 + n;
                 let mut xor = 0u64;
                 for (i, &byte) in bytes.iter().enumerate() {
@@ -297,7 +299,10 @@ impl Decoder {
                     bytes.to_vec()
                 } else {
                     let idx = usize::try_from(n).map_err(|_| Error::InvalidStringRef)?;
-                    self.strings.get(idx).ok_or(Error::InvalidStringRef)?.clone()
+                    self.strings
+                        .get(idx)
+                        .ok_or(Error::InvalidStringRef)?
+                        .clone()
                 };
                 self.channels[self.ch].string = s;
                 let value = self.unchanged();

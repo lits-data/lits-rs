@@ -33,8 +33,8 @@ use std::fs;
 use std::path::Path;
 
 use lits_codec::{
-    decode_block, ext, read_message, write_file, write_message, Config, Error, Result, TimeUnit, TimeZone, Value, ValueFormat,
-    Writer,
+    decode_block, ext, read_message, write_file, write_message, Config, Error, Result, TimeUnit,
+    TimeZone, Value, ValueFormat, Writer,
 };
 
 struct TestVector {
@@ -74,7 +74,11 @@ fn test_vectors() -> Vec<TestVector> {
     vectors.push(TestVector {
         name: "int-steps",
         description: "integers with rare steps at constant interval",
-        config: Config::new(TimeUnit::Seconds(0), TimeZone::Offset(4), ValueFormat::IntBase10(-1)),
+        config: Config::new(
+            TimeUnit::Seconds(0),
+            TimeZone::Offset(4),
+            ValueFormat::IntBase10(-1),
+        ),
         max_block_size: 1024,
         repeat_metadata: false,
         samples: (0..300)
@@ -92,7 +96,11 @@ fn test_vectors() -> Vec<TestVector> {
     vectors.push(TestVector {
         name: "int-noise",
         description: "noisy integers (packed groups) with millisecond timestamps",
-        config: Config::new(TimeUnit::Seconds(3), TimeZone::Unknown, ValueFormat::SInt(8)),
+        config: Config::new(
+            TimeUnit::Seconds(3),
+            TimeZone::Unknown,
+            ValueFormat::SInt(8),
+        ),
         max_block_size: 1024,
         repeat_metadata: false,
         samples: (0..500)
@@ -109,12 +117,20 @@ fn test_vectors() -> Vec<TestVector> {
     vectors.push(TestVector {
         name: "int-missing-irregular",
         description: "integers with irregular timestamps, missing values and relative time",
-        config: Config::new(TimeUnit::Seconds(0), TimeZone::Relative, ValueFormat::IntBase2(-4)),
+        config: Config::new(
+            TimeUnit::Seconds(0),
+            TimeZone::Relative,
+            ValueFormat::IntBase2(-4),
+        ),
         max_block_size: 1024,
         repeat_metadata: false,
         samples: (0..400)
             .map(|_| {
-                t += if rng.range(5) == 0 { 1 + rng.range(30) as u64 } else { 10 };
+                t += if rng.range(5) == 0 {
+                    1 + rng.range(30) as u64
+                } else {
+                    10
+                };
                 let value = match rng.range(10) {
                     0..=1 => Value::Missing,
                     2..=5 => Value::Int(v),
@@ -130,7 +146,18 @@ fn test_vectors() -> Vec<TestVector> {
 
     // extreme values, duplicate timestamps, clock going backwards and huge time jumps
     let mut samples = Vec::new();
-    let extremes = [0, i64::MAX, i64::MIN, -1, 1, i64::MIN, i64::MAX, 0, 1 << 62, -(1 << 62)];
+    let extremes = [
+        0,
+        i64::MAX,
+        i64::MIN,
+        -1,
+        1,
+        i64::MIN,
+        i64::MAX,
+        0,
+        1 << 62,
+        -(1 << 62),
+    ];
     for (i, x) in extremes.iter().enumerate() {
         samples.push((100 + i as u64, vec![Value::Int(*x)]));
     }
@@ -145,7 +172,11 @@ fn test_vectors() -> Vec<TestVector> {
     vectors.push(TestVector {
         name: "int-extreme",
         description: "extreme integers, duplicate timestamps, time going backwards and time jumps",
-        config: Config::new(TimeUnit::Seconds(9), TimeZone::Unknown, ValueFormat::SInt(8)),
+        config: Config::new(
+            TimeUnit::Seconds(9),
+            TimeZone::Unknown,
+            ValueFormat::SInt(8),
+        ),
         max_block_size: 1024,
         repeat_metadata: false,
         samples,
@@ -177,7 +208,11 @@ fn test_vectors() -> Vec<TestVector> {
     vectors.push(TestVector {
         name: "float",
         description: "floats with missing values and a non-canonical NaN",
-        config: Config::new(TimeUnit::Seconds(0), TimeZone::Offset(23), ValueFormat::Float),
+        config: Config::new(
+            TimeUnit::Seconds(0),
+            TimeZone::Offset(23),
+            ValueFormat::Float,
+        ),
         max_block_size: 1024,
         repeat_metadata: false,
         samples: (0..300)
@@ -199,7 +234,11 @@ fn test_vectors() -> Vec<TestVector> {
     vectors.push(TestVector {
         name: "double",
         description: "doubles with missing values",
-        config: Config::new(TimeUnit::Seconds(6), TimeZone::Relative, ValueFormat::Double),
+        config: Config::new(
+            TimeUnit::Seconds(6),
+            TimeZone::Relative,
+            ValueFormat::Double,
+        ),
         max_block_size: 1024,
         repeat_metadata: false,
         samples: (0..300)
@@ -218,11 +257,15 @@ fn test_vectors() -> Vec<TestVector> {
     vectors.push(TestVector {
         name: "vector",
         description: "vector with 3 channels, metadata, missing values and multiple blocks",
-        config: Config::new(TimeUnit::Seconds(3), TimeZone::Offset(4), ValueFormat::IntBase10(-3))
-            .with_channels(3)
-            .with_metadata(ext::NAME, "Acceleration")
-            .with_metadata(ext::UNIT, "m/s2")
-            .with_metadata(ext::CHANNEL_NAMES, "x,y,z"),
+        config: Config::new(
+            TimeUnit::Seconds(3),
+            TimeZone::Offset(4),
+            ValueFormat::IntBase10(-3),
+        )
+        .with_channels(3)
+        .with_metadata(ext::NAME, "Acceleration")
+        .with_metadata(ext::UNIT, "m/s2")
+        .with_metadata(ext::CHANNEL_NAMES, "x,y,z"),
         max_block_size: 256,
         repeat_metadata: false,
         samples: (0..400)
@@ -244,8 +287,12 @@ fn test_vectors() -> Vec<TestVector> {
     vectors.push(TestVector {
         name: "small-blocks",
         description: "small blocks with metadata repeated in every block",
-        config: Config::new(TimeUnit::Seconds(0), TimeZone::Unknown, ValueFormat::IntBase10(-1))
-            .with_metadata(ext::NAME, "Temperature"),
+        config: Config::new(
+            TimeUnit::Seconds(0),
+            TimeZone::Unknown,
+            ValueFormat::IntBase10(-1),
+        )
+        .with_metadata(ext::NAME, "Temperature"),
         max_block_size: 64,
         repeat_metadata: true,
         samples: (0..300)
@@ -277,7 +324,11 @@ fn test_vectors() -> Vec<TestVector> {
     vectors.push(TestVector {
         name: "bits",
         description: "16-bit error flags with single and multiple bit changes and missing values",
-        config: Config::new(TimeUnit::Seconds(0), TimeZone::Unknown, ValueFormat::Bits(2)),
+        config: Config::new(
+            TimeUnit::Seconds(0),
+            TimeZone::Unknown,
+            ValueFormat::Bits(2),
+        ),
         max_block_size: 1024,
         repeat_metadata: false,
         samples: (0..300)
@@ -304,13 +355,21 @@ fn test_vectors() -> Vec<TestVector> {
     vectors.push(TestVector {
         name: "uint",
         description: "16-bit counter wrapping around at its maximum, with missing values",
-        config: Config::new(TimeUnit::Seconds(0), TimeZone::Unknown, ValueFormat::UInt(2)),
+        config: Config::new(
+            TimeUnit::Seconds(0),
+            TimeZone::Unknown,
+            ValueFormat::UInt(2),
+        ),
         max_block_size: 1024,
         repeat_metadata: false,
         samples: (0..300)
             .map(|i| {
                 counter = (counter + rng.range(20) as u64) & 0xFFFF;
-                let value = if rng.range(20) == 0 { Value::Missing } else { Value::UInt(counter) };
+                let value = if rng.range(20) == 0 {
+                    Value::Missing
+                } else {
+                    Value::UInt(counter)
+                };
                 (START + 10 * i, vec![value])
             })
             .collect(),
@@ -320,14 +379,23 @@ fn test_vectors() -> Vec<TestVector> {
     let mut v = 100i64;
     vectors.push(TestVector {
         name: "sint",
-        description: "8-bit signed values wrapping between minimum and maximum, with missing values",
-        config: Config::new(TimeUnit::Seconds(0), TimeZone::Unknown, ValueFormat::SInt(1)),
+        description:
+            "8-bit signed values wrapping between minimum and maximum, with missing values",
+        config: Config::new(
+            TimeUnit::Seconds(0),
+            TimeZone::Unknown,
+            ValueFormat::SInt(1),
+        ),
         max_block_size: 1024,
         repeat_metadata: false,
         samples: (0..300)
             .map(|i| {
                 v = ((v + rng.range(21) - 5 + 128) & 0xFF) - 128;
-                let value = if rng.range(20) == 0 { Value::Missing } else { Value::Int(v) };
+                let value = if rng.range(20) == 0 {
+                    Value::Missing
+                } else {
+                    Value::Int(v)
+                };
                 (START + 10 * i, vec![value])
             })
             .collect(),
@@ -358,7 +426,12 @@ fn test_vectors() -> Vec<TestVector> {
     });
 
     let mut rng = Lcg(11);
-    let payloads: [&[u8]; 4] = [&[0x00], &[0x01, 0x00, 0xFF], &[0xC3, 0x28], &[0xDE, 0xAD, 0xBE, 0xEF]];
+    let payloads: [&[u8]; 4] = [
+        &[0x00],
+        &[0x01, 0x00, 0xFF],
+        &[0xC3, 0x28],
+        &[0xDE, 0xAD, 0xBE, 0xEF],
+    ];
     let mut payload = 0;
     vectors.push(TestVector {
         name: "binary",
@@ -402,7 +475,10 @@ fn render(tv: &TestVector) -> Result<String> {
         return Err(Error::InvalidConfig("test vector without samples"));
     }
     let message = write_message(&blocks);
-    let from_message: usize = read_message(&message)?.iter().map(|b| b.samples.len()).sum();
+    let from_message: usize = read_message(&message)?
+        .iter()
+        .map(|b| b.samples.len())
+        .sum();
     assert_eq!(from_message, decoded);
 
     let c = &tv.config;

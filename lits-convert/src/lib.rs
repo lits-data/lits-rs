@@ -69,7 +69,11 @@ fn encode_series(
     format: Format,
     max_block_size: usize,
 ) -> Result<Vec<u8>, String> {
-    let decimals = channels.iter().map(|&c| ds.channels[c].decimals).max().unwrap_or(0);
+    let decimals = channels
+        .iter()
+        .map(|&c| ds.channels[c].decimals)
+        .max()
+        .unwrap_or(0);
     let value_format = match format {
         Format::Auto => {
             if decimals > 32 {
@@ -87,7 +91,10 @@ fn encode_series(
         .with_channels(channels.len())
         .with_metadata(ext::NAME, name);
     if channels.len() > 1 {
-        let names: Vec<&str> = channels.iter().map(|&c| ds.channels[c].name.as_str()).collect();
+        let names: Vec<&str> = channels
+            .iter()
+            .map(|&c| ds.channels[c].name.as_str())
+            .collect();
         config = config.with_metadata(ext::CHANNEL_NAMES, names.join(","));
     }
     let mut writer = Writer::new(config, max_block_size).map_err(|e| e.to_string())?;
@@ -109,7 +116,10 @@ fn encode_series(
         }
     };
     for (i, &time) in ds.times.iter().enumerate() {
-        let values: Vec<Value> = channels.iter().map(|&c| value(i, &ds.channels[c])).collect();
+        let values: Vec<Value> = channels
+            .iter()
+            .map(|&c| value(i, &ds.channels[c]))
+            .collect();
         writer.push(time, &values).map_err(|e| e.to_string())?;
     }
     Ok(write_file(&writer.finish()))
@@ -219,7 +229,9 @@ fn channel_names(header: &lits_codec::Header, file_index: usize) -> Vec<String> 
     if names.len() == header.channels {
         names
     } else {
-        (0..header.channels).map(|i| format!("{name}_{i}")).collect()
+        (0..header.channels)
+            .map(|i| format!("{name}_{i}"))
+            .collect()
     }
 }
 
