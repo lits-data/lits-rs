@@ -253,8 +253,7 @@ impl BlockEncoder {
     /// Returns true if the sample is guaranteed to fit into a block with `max_size` bytes
     ///
     /// The block size after adding the sample is estimated with the exact current size plus
-    /// the maximum size of the sample: a timestamp tag, a pending RLE count and the maximum size
-    /// of each value.
+    /// an upper bound for the sample (see [`BlockEncoder::sample_len_bound`]).
     pub fn has_room(&self, time: u64, values: &[Value], max_size: usize) -> bool {
         let current = if self.started {
             self.finish_len()
@@ -265,9 +264,31 @@ impl BlockEncoder {
             header.write(&mut bytes);
             bytes.len()
         };
-        let format = self.header.value_format;
-        let sample: usize = values.iter().map(|v| max_value_len(format, v)).sum();
-        current + 2 * MAX_VARINT_LEN + sample <= max_size
+        current + self.sample_len_bound(time, values) <= max_size
+    }
+
+    /// Upper bound for the number of bytes the sample adds to the size of the finished block
+    ///
+    /// Sum of the timestamp tag (if the interval changes) and the length of each value stored
+    /// individually, but at least 1 byte per value (for a new or longer RLE count). Packed
+    /// groups are only used if they need less space than the individual values.
+    fn sample_len_bound(&self, time: u64, values: &[Value]) -> usize {
+        let dd = if self.started {
+            let t = time.wrapping_sub(self.header.start_time) as i64;
+            t.wrapping_sub(self.prev_t).wrapping_sub(self.prev_d)
+        } else {
+            0
+        };
+        let mut len = if dd != 0 { tagged_len(TIME_BITS, zigzag(dd)) } else { 0 };
+        for (ch, value) in self.channels.iter().zip(values) {
+            let format = self.header.value_format;
+            let (kind, _, _) = encode_value(format, &mut ch.clone(), &self.strings, value);
+            len += match kind {
+                Kind::Changed(b) => b.len(),
+                Kind::Unchanged => 1,
+            };
+        }
+        len
     }
 
     /// Finishes the block and returns its bytes (without file framing), or `None` if the
@@ -284,104 +305,12 @@ impl BlockEncoder {
     }
 
     fn make_slot(&mut self, channel: usize, value: &Value, dd: i64) -> Slot {
-        let ch = &mut self.channels[channel];
-        let (kind, delta) = match self.header.value_format {
-            ValueFormat::IntBase2(_)
-            | ValueFormat::IntBase10(_)
-            | ValueFormat::UInt(_)
-            | ValueFormat::SInt(_)
-            | ValueFormat::Bool => {
-                let v = match value {
-                    Value::Int(v) => Some(*v),
-                    Value::UInt(v) => Some(*v as i64),
-                    Value::Bool(b) => Some(*b as i64),
-                    _ => None,
-                };
-                match v {
-                    None if ch.missing => (Kind::Unchanged, None),
-                    None => {
-                        ch.missing = true;
-                        (Kind::Changed(vec![MISSING]), None)
-                    }
-                    Some(v) => {
-                        // modulo 2^bits, so that wrapping fixed-width integers give small deltas
-                        let delta =
-                            sign_extend(v.wrapping_sub(ch.int), self.header.value_format.int_bits());
-                        let kind = if delta == 0 && !ch.missing {
-                            Kind::Unchanged
-                        } else {
-                            // delta 0 after a missing value is stored explicitly (0x80)
-                            let mut b = Vec::new();
-                            write_tagged(&mut b, TAG_INT, INT_BITS, zigzag(delta));
-                            Kind::Changed(b)
-                        };
-                        ch.int = v;
-                        ch.missing = false;
-                        (kind, Some(delta))
-                    }
-                }
-            }
-            ValueFormat::Float | ValueFormat::Double => {
-                let (bits, size) = match value {
-                    Value::Float(f) if f.is_nan() => (NAN_F32 as u64, 4),
-                    Value::Float(f) => (f.to_bits() as u64, 4),
-                    Value::Double(f) if f.is_nan() => (NAN_F64, 8),
-                    Value::Double(f) => (f.to_bits(), 8),
-                    _ if self.header.value_format == ValueFormat::Float => (NAN_F32 as u64, 4),
-                    _ => (NAN_F64, 8),
-                };
-                let xor = bits ^ ch.bits;
-                ch.bits = bits;
-                if xor == 0 {
-                    (Kind::Unchanged, None)
-                } else {
-                    (Kind::Changed(encode_xor(xor, size)), None)
-                }
-            }
-            ValueFormat::Bits(size) => match value {
-                Value::Bits(bits) => {
-                    let xor = bits ^ ch.bits;
-                    // an XOR of 0 after a missing value is stored explicitly
-                    let kind = if xor == 0 && !ch.missing {
-                        Kind::Unchanged
-                    } else {
-                        Kind::Changed(encode_xor(xor, size.into()))
-                    };
-                    ch.bits = *bits;
-                    ch.missing = false;
-                    (kind, None)
-                }
-                _ if ch.missing => (Kind::Unchanged, None),
-                _ => {
-                    ch.missing = true;
-                    (Kind::Changed(vec![MISSING]), None)
-                }
-            },
-            ValueFormat::Utf8String | ValueFormat::Binary => {
-                let s = match value {
-                    Value::Str(s) => s.as_bytes(),
-                    Value::Bytes(b) => b.as_slice(),
-                    _ => &[],
-                };
-                let kind = if s == ch.string.as_slice() {
-                    Kind::Unchanged
-                } else if s.is_empty() {
-                    Kind::Changed(vec![EMPTY_STR])
-                } else {
-                    let mut b = Vec::new();
-                    if let Some(idx) = self.strings.iter().position(|x| x == s) {
-                        write_tagged(&mut b, TAG_STR_REF, STR_BITS, idx as u64);
-                    } else {
-                        write_tagged(&mut b, TAG_STR, STR_BITS, s.len() as u64);
-                        b.extend_from_slice(s);
-                        self.strings.push(s.to_vec());
-                    }
-                    Kind::Changed(b)
-                };
-                ch.string = s.to_vec();
-                (kind, None)
-            }
-        };
+        let format = self.header.value_format;
+        let (kind, delta, new_string) =
+            encode_value(format, &mut self.channels[channel], &self.strings, value);
+        if let Some(string) = new_string {
+            self.strings.push(string);
+        }
         Slot { dd, kind, delta }
     }
 
@@ -491,26 +420,114 @@ impl BlockEncoder {
     }
 }
 
-/// Maximum length of a varint (64 bits)
-const MAX_VARINT_LEN: usize = 10;
-
-/// Maximum number of bytes needed to store a value
-fn max_value_len(format: ValueFormat, value: &Value) -> usize {
-    match format {
+/// Encodes a value relative to the previous value of the channel and updates the channel state
+///
+/// Returns the encoding, the delta of a valid integer value and a new string, which has to be
+/// added to the string table.
+fn encode_value(
+    format: ValueFormat,
+    ch: &mut Channel,
+    strings: &[Vec<u8>],
+    value: &Value,
+) -> (Kind, Option<i64>, Option<Vec<u8>>) {
+    let mut new_string = None;
+    let (kind, delta) = match format {
         ValueFormat::IntBase2(_)
         | ValueFormat::IntBase10(_)
         | ValueFormat::UInt(_)
         | ValueFormat::SInt(_)
-        | ValueFormat::Bool => MAX_VARINT_LEN,
-        ValueFormat::Float => 1 + 4,
-        ValueFormat::Double => 1 + 8,
-        ValueFormat::Bits(size) => 1 + size as usize,
-        ValueFormat::Utf8String | ValueFormat::Binary => match value {
-            Value::Str(s) => MAX_VARINT_LEN + s.len(),
-            Value::Bytes(b) => MAX_VARINT_LEN + b.len(),
-            _ => 1,
+        | ValueFormat::Bool => {
+            let v = match value {
+                Value::Int(v) => Some(*v),
+                Value::UInt(v) => Some(*v as i64),
+                Value::Bool(b) => Some(*b as i64),
+                _ => None,
+            };
+            match v {
+                None if ch.missing => (Kind::Unchanged, None),
+                None => {
+                    ch.missing = true;
+                    (Kind::Changed(vec![MISSING]), None)
+                }
+                Some(v) => {
+                    // modulo 2^bits, so that wrapping fixed-width integers give small deltas
+                    let delta = sign_extend(v.wrapping_sub(ch.int), format.int_bits());
+                    let kind = if delta == 0 && !ch.missing {
+                        Kind::Unchanged
+                    } else {
+                        // delta 0 after a missing value is stored explicitly (0x80)
+                        let mut b = Vec::new();
+                        write_tagged(&mut b, TAG_INT, INT_BITS, zigzag(delta));
+                        Kind::Changed(b)
+                    };
+                    ch.int = v;
+                    ch.missing = false;
+                    (kind, Some(delta))
+                }
+            }
+        }
+        ValueFormat::Float | ValueFormat::Double => {
+            let (bits, size) = match value {
+                Value::Float(f) if f.is_nan() => (NAN_F32 as u64, 4),
+                Value::Float(f) => (f.to_bits() as u64, 4),
+                Value::Double(f) if f.is_nan() => (NAN_F64, 8),
+                Value::Double(f) => (f.to_bits(), 8),
+                _ if format == ValueFormat::Float => (NAN_F32 as u64, 4),
+                _ => (NAN_F64, 8),
+            };
+            let xor = bits ^ ch.bits;
+            ch.bits = bits;
+            if xor == 0 {
+                (Kind::Unchanged, None)
+            } else {
+                (Kind::Changed(encode_xor(xor, size)), None)
+            }
+        }
+        ValueFormat::Bits(size) => match value {
+            Value::Bits(bits) => {
+                let xor = bits ^ ch.bits;
+                // an XOR of 0 after a missing value is stored explicitly
+                let kind = if xor == 0 && !ch.missing {
+                    Kind::Unchanged
+                } else {
+                    Kind::Changed(encode_xor(xor, size.into()))
+                };
+                ch.bits = *bits;
+                ch.missing = false;
+                (kind, None)
+            }
+            _ if ch.missing => (Kind::Unchanged, None),
+            _ => {
+                ch.missing = true;
+                (Kind::Changed(vec![MISSING]), None)
+            }
         },
-    }
+        ValueFormat::Utf8String | ValueFormat::Binary => {
+            let s = match value {
+                Value::Str(s) => s.as_bytes(),
+                Value::Bytes(b) => b.as_slice(),
+                _ => &[],
+            };
+            let kind = if s == ch.string.as_slice() {
+                Kind::Unchanged
+            } else if s.is_empty() {
+                Kind::Changed(vec![EMPTY_STR])
+            } else {
+                let mut b = Vec::new();
+                if let Some(idx) = strings.iter().position(|x| x == s) {
+                    write_tagged(&mut b, TAG_STR_REF, STR_BITS, idx as u64);
+                } else {
+                    write_tagged(&mut b, TAG_STR, STR_BITS, s.len() as u64);
+                    b.extend_from_slice(s);
+                    new_string = Some(s.to_vec());
+                }
+                Kind::Changed(b)
+            };
+            ch.string = s.to_vec();
+            (kind, None)
+        }
+    };
+    (kind, delta, new_string)
 }
 
 fn matches_format(format: ValueFormat, value: &Value) -> bool {
@@ -564,7 +581,7 @@ impl Writer {
     /// The metadata is only stored in the first block.
     ///
     /// A block is finished as soon as the next sample is not guaranteed to fit into it (see
-    /// [`BlockEncoder::has_room`]), so blocks are usually a few bytes smaller than the maximum.
+    /// [`BlockEncoder::has_room`]), so blocks can be a few bytes smaller than the maximum.
     pub fn new(config: Config, max_block_size: usize) -> Result<Writer> {
         let current = BlockEncoder::new(&config, true)?;
         Ok(Writer {
@@ -652,6 +669,55 @@ mod tests {
             };
             enc.push(t, &[value(0), value(8)]).unwrap();
             assert_eq!(enc.clone().finish().unwrap().len(), enc.finish_len(), "sample {i}");
+        }
+    }
+
+    #[test]
+    fn sample_len_bound_holds() {
+        let formats = [
+            ValueFormat::SInt(8),
+            ValueFormat::IntBase10(-2),
+            ValueFormat::Bool,
+            ValueFormat::Float,
+            ValueFormat::Bits(2),
+            ValueFormat::Utf8String,
+        ];
+        for format in formats {
+            let config =
+                Config::new(TimeUnit::Seconds(0), TimeZone::Relative, format).with_channels(2);
+            let mut enc = BlockEncoder::new(&config, true).unwrap();
+            let mut state = 1u64;
+            let mut t = 1000;
+            for i in 0..3000i64 {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let r = state >> 33;
+                t += if r.is_multiple_of(17) { 1 + r % 100 } else { 10 };
+                let value = |shift: u64| {
+                    let x = (r >> shift) % 16;
+                    let step = if x > 13 { 1 << (r % 40) } else { (x % 5) as i64 - 2 };
+                    match (x, format) {
+                        (0, _) => Value::Missing,
+                        (1..=6, ValueFormat::Utf8String) => Value::Str("idle".into()),
+                        (_, ValueFormat::Utf8String) => Value::Str(format!("s{}", step & 7)),
+                        (1..=6, ValueFormat::Bool) => Value::Bool(false),
+                        (_, ValueFormat::Bool) => Value::Bool(step > 0),
+                        (1..=6, ValueFormat::Float) => Value::Float(1.5),
+                        (_, ValueFormat::Float) => Value::Float((i + step) as f32 * 0.1),
+                        (1..=6, ValueFormat::Bits(_)) => Value::Bits(0x0100),
+                        (_, ValueFormat::Bits(_)) => Value::Bits((step & 0xFFFF) as u64),
+                        (1..=6, _) => Value::Int(i / 50),
+                        _ => Value::Int(i / 50 + step),
+                    }
+                };
+                let values = [value(0), value(8)];
+                let started = !enc.is_empty();
+                let before = enc.finish_len();
+                let bound = enc.sample_len_bound(t, &values);
+                enc.push(t, &values).unwrap();
+                // the header added with the first sample is considered separately in has_room()
+                let after = enc.finish_len();
+                assert!(!started || after <= before + bound, "{format:?}, sample {i}");
+            }
         }
     }
 

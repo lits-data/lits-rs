@@ -523,9 +523,11 @@ fn maximum_block_size() {
             assert_eq!((d.time, &d.values), (*t, v));
         }
     }
-    // a sample that can't fit into an empty block is rejected
+    // a sample that can't fit into an empty block is rejected (header >= 4 bytes, value 7 bytes)
+    let mut writer = Writer::new(config(ValueFormat::SInt(8)), 10).unwrap();
+    assert!(writer.push(0, &[Value::Int(1 << 40)]).is_err());
     let mut writer = Writer::new(config(ValueFormat::SInt(8)), 20).unwrap();
-    assert!(writer.push(0, &[Value::Int(1)]).is_err());
+    assert!(writer.push(0, &[Value::Int(1)]).is_ok());
 }
 
 #[test]
