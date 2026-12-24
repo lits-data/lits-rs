@@ -13,7 +13,10 @@ pub mod csv;
 use std::collections::HashMap;
 
 pub use csv::{parse_time_column, time_column_name, Channel, Dataset};
-use lits_codec::{ext, read_file, write_file, Config, Value, ValueFormat, Writer};
+use lits_codec::{
+    ext, read_file, read_message, write_file, Config, FileBlock, FileContents, Value, ValueFormat,
+    Writer, MAGIC,
+};
 
 /// Value format used for encoding
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,7 +135,9 @@ pub struct Decoded {
     pub skipped_bytes: usize,
 }
 
-/// Decodes one or more LiTS files into a single CSV text. The time series are joined by their
+/// Decodes one or more LiTS files into a single CSV text. Data without magic bytes is read as a
+/// message in plain framing (blocks separated by `0x00`, e.g. the payload of a network message),
+/// where any corrupted block is an error. The time series are joined by their
 /// timestamps (missing values for timestamps which only exist in some of the series). The rows
 /// are in the order of their first appearance in the files. If a timestamp occurs several
 /// times in a file (e.g. because the clock went backwards), the n-th occurrences are joined.
@@ -150,7 +155,7 @@ pub fn decode(files: &[Vec<u8>]) -> Result<Decoded, String> {
     };
 
     for (n, file) in files.iter().enumerate() {
-        let contents = read_file(file).map_err(|e| format!("file {}: {e}", n + 1))?;
+        let contents = read_input(file).map_err(|e| format!("file {}: {e}", n + 1))?;
         decoded.skipped_bytes += contents.skipped_bytes;
         let Some(first) = contents.blocks.first() else {
             continue;
@@ -209,6 +214,25 @@ pub fn decode(files: &[Vec<u8>]) -> Result<Decoded, String> {
         decoded.csv.push('\n');
     }
     Ok(decoded)
+}
+
+/// Reads a file, or a message in plain framing (e.g. the payload of a network message) if the
+/// data doesn't start with the magic bytes
+fn read_input(data: &[u8]) -> lits_codec::Result<FileContents> {
+    if data.starts_with(MAGIC) {
+        return read_file(data);
+    }
+    let blocks = read_message(data)?
+        .into_iter()
+        .map(|block| FileBlock {
+            block,
+            verified: true,
+        })
+        .collect();
+    Ok(FileContents {
+        blocks,
+        skipped_bytes: 0,
+    })
 }
 
 /// Column names of a time series from its metadata
@@ -316,6 +340,23 @@ mod tests {
         assert_eq!(roundtrip(csv, Format::Auto, 1), csv);
         let csv = "time_rel_d,value\n0,1\n1,2\n";
         assert_eq!(roundtrip(csv, Format::Auto, 1), csv);
+    }
+
+    #[test]
+    fn plain_message() {
+        let csv = "time_s,value\n10,1.5\n20,-0.25\n30,\n";
+        let ds = Dataset::parse("test", csv, usize::MAX).unwrap();
+        let file = encode(&ds, Format::Auto, 256).unwrap().remove(0).file;
+        assert_eq!(read_file(&file).unwrap().blocks.len(), 1);
+        // strip magic bytes, end of block marker and CRC
+        let message = &file[MAGIC.len()..file.len() - 5];
+        let decoded = decode(&[message.to_vec()]).unwrap();
+        assert_eq!(decoded.csv, "time_s,value\n10,1.50\n20,-0.25\n30,\n");
+        assert_eq!(decoded.unverified_blocks, 0);
+        // two blocks separated by 0x00
+        let two = lits_codec::write_message(&[message, message]);
+        let decoded = decode(&[two]).unwrap();
+        assert_eq!(decoded.csv.lines().count(), 7);
     }
 
     #[test]

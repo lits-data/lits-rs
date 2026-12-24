@@ -21,7 +21,8 @@ Vectors (marked with `# vector`) and files with a single value column are stored
 file, otherwise each column is stored in a separate file `<out>-<column>.lits`.
 
 `decode` converts one or more LiTS files into CSV (joined by timestamp), written to stdout by
-default.";
+default. Inputs without magic bytes are read as plain data (blocks separated by 0x00, e.g. the
+payload of a network message).";
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
