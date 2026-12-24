@@ -3,8 +3,10 @@
 //! Reading of CSV files in the common format
 //!
 //! The first line contains the column names. The first column contains the timestamps as
-//! integers with the unit given by the column name (`time_s`, `time_ms`, `time_us`, `time_ns`
-//! for absolute time or `time_n` for a relative sample number). All other columns contain decimal
+//! integers with the unit given by the column name: `time_<unit>` for absolute time (since the
+//! Unix epoch) or `time_rel_<unit>` for relative time (since the beginning of the measurement),
+//! where the unit is `s`, `ms`, `us`, `ns`, `min`, `h`, `d`, `week`, `month` or `year` (calendar
+//! units as index of the period, as in the LiTS specification). All other columns contain decimal
 //! numbers, where empty cells or `NaN` are missing values. Lines starting with `#` are comments.
 //!
 //! For the conversion to scaled integers, the values are rounded to 15 significant digits (the
@@ -66,14 +68,8 @@ impl Dataset {
             .filter(|l| !l.is_empty() && !l.starts_with('#'));
         let header = lines.next().ok_or("empty file")?;
         let names: Vec<&str> = header.split(',').map(str::trim).collect();
-        let (time_unit, time_zone) = match names[0] {
-            "time_s" => (TimeUnit::Seconds(0), TimeZone::Unknown),
-            "time_ms" => (TimeUnit::Seconds(3), TimeZone::Unknown),
-            "time_us" => (TimeUnit::Seconds(6), TimeZone::Unknown),
-            "time_ns" => (TimeUnit::Seconds(9), TimeZone::Unknown),
-            "time_n" => (TimeUnit::Seconds(0), TimeZone::Relative),
-            other => return Err(format!("unknown time column '{other}'")),
-        };
+        let (time_unit, time_zone) = parse_time_column(names[0])
+            .ok_or_else(|| format!("unknown time column '{}'", names[0]))?;
         if names.len() < 2 {
             return Err("no value columns".into());
         }
@@ -306,9 +302,65 @@ fn parse_scaled(s: &str, decimals: u32) -> Option<i64> {
     Some(if neg { -v } else { v })
 }
 
+/// Time units supported in CSV with the suffix of the time column name
+const TIME_UNITS: [(TimeUnit, &str); 10] = [
+    (TimeUnit::Seconds(0), "s"),
+    (TimeUnit::Seconds(3), "ms"),
+    (TimeUnit::Seconds(6), "us"),
+    (TimeUnit::Seconds(9), "ns"),
+    (TimeUnit::Minute, "min"),
+    (TimeUnit::Hour, "h"),
+    (TimeUnit::Day, "d"),
+    (TimeUnit::Week, "week"),
+    (TimeUnit::Month, "month"),
+    (TimeUnit::Year, "year"),
+];
+
+/// Name of the time column for the time unit, e.g. `time_ms` for absolute time or `time_rel_ms`
+/// for relative time. The time zone of absolute time is not stored in CSV.
+pub fn time_column_name(unit: TimeUnit, zone: TimeZone) -> Option<String> {
+    let (_, suffix) = TIME_UNITS.iter().find(|(u, _)| *u == unit)?;
+    let rel = if zone.is_absolute() { "" } else { "rel_" };
+    Some(format!("time_{rel}{suffix}"))
+}
+
+/// Time unit and time zone (unknown offset for absolute time) of a time column name
+pub fn parse_time_column(name: &str) -> Option<(TimeUnit, TimeZone)> {
+    let name = name.strip_prefix("time_")?;
+    let (zone, suffix) = match name.strip_prefix("rel_") {
+        Some(suffix) => (TimeZone::Relative, suffix),
+        None => (TimeZone::Unknown, name),
+    };
+    let (unit, _) = TIME_UNITS.iter().find(|(_, s)| *s == suffix)?;
+    Some((*unit, zone))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn time_columns() {
+        for (unit, _) in TIME_UNITS {
+            for zone in [TimeZone::Unknown, TimeZone::Relative] {
+                let name = time_column_name(unit, zone).unwrap();
+                assert_eq!(parse_time_column(&name), Some((unit, zone)));
+            }
+        }
+        let name = |unit, zone| time_column_name(unit, zone).unwrap();
+        assert_eq!(name(TimeUnit::Seconds(3), TimeZone::Offset(4)), "time_ms");
+        assert_eq!(
+            name(TimeUnit::Seconds(3), TimeZone::Relative),
+            "time_rel_ms"
+        );
+        assert_eq!(name(TimeUnit::Minute, TimeZone::Unknown), "time_min");
+        assert_eq!(
+            time_column_name(TimeUnit::Seconds(2), TimeZone::Unknown),
+            None
+        );
+        assert_eq!(parse_time_column("time_n"), None);
+        assert_eq!(parse_time_column("time_rel_"), None);
+    }
 
     #[test]
     fn scaled_values() {
@@ -340,7 +392,7 @@ mod tests {
 
     #[test]
     fn decimals_of_rounded_values() {
-        let csv = "time_n,a,b,c\n0,74.93588199999998,1.50,-3.48389e-05\n1,73.96732207,2,1\n";
+        let csv = "time_rel_s,a,b,c\n0,74.93588199999998,1.50,-3.48389e-05\n1,73.96732207,2,1\n";
         let ds = Dataset::parse("test", csv, usize::MAX).unwrap();
         let decimals: Vec<u32> = ds.channels.iter().map(|c| c.decimals).collect();
         assert_eq!(decimals, [8, 1, 10]);
@@ -350,7 +402,7 @@ mod tests {
 
     #[test]
     fn float_values() {
-        let csv = "# irregular\ntime_n,a\n0,23.1\n1,45287.526\n3,-0.0\n4,\n";
+        let csv = "# irregular\ntime_rel_s,a\n0,23.1\n1,45287.526\n3,-0.0\n4,\n";
         let ds = Dataset::parse("test", csv, usize::MAX).unwrap();
         assert!(ds.irregular && !ds.vector);
         let f = ds.to_f32();
