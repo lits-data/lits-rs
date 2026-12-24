@@ -3,19 +3,17 @@
 //! Conversion between CSV files and LiTS files
 //!
 //! The CSV format is described in `benchmark/README.md` of the LiTS repository: the first
-//! column contains integer timestamps (`time_s`, `time_ms`, `time_us`, `time_ns` or `time_n`
-//! for a relative sample number), all other columns contain decimal numbers (empty cells are
-//! missing values). Each value column is a separate time series, unless the file contains the
+//! column contains integer timestamps (e.g. `time_s` or `time_ms` for absolute time,
+//! `time_rel_s` or `time_rel_ms` for relative time, see [`csv`]), all other columns contain
+//! decimal numbers (empty cells are missing values). Each value column is a separate time series, unless the file contains the
 //! comment line `# vector`.
 
 pub mod csv;
 
 use std::collections::HashMap;
 
-pub use csv::{Channel, Dataset};
-use lits_codec::{
-    ext, read_file, write_file, Config, TimeUnit, TimeZone, Value, ValueFormat, Writer,
-};
+pub use csv::{parse_time_column, time_column_name, Channel, Dataset};
+use lits_codec::{ext, read_file, write_file, Config, Value, ValueFormat, Writer};
 
 /// Value format used for encoding
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,7 +167,7 @@ pub fn decode(files: &[Vec<u8>]) -> Result<Decoded, String> {
             let header = &file_block.block.header;
             let column = time_column_name(header.time_unit, header.time_zone)
                 .ok_or_else(|| format!("file {}: time unit not supported in CSV", n + 1))?;
-            if *time_column.get_or_insert(column) != column {
+            if *time_column.get_or_insert_with(|| column.clone()) != column {
                 return Err("files with different time units can't be joined".into());
             }
             for sample in &file_block.block.samples {
@@ -195,7 +193,7 @@ pub fn decode(files: &[Vec<u8>]) -> Result<Decoded, String> {
     if vector && files.len() == 1 {
         decoded.csv.push_str("# vector\n");
     }
-    decoded.csv.push_str(time_column);
+    decoded.csv.push_str(&time_column);
     for c in &columns {
         decoded.csv.push(',');
         decoded.csv.push_str(c);
@@ -232,18 +230,6 @@ fn channel_names(header: &lits_codec::Header, file_index: usize) -> Vec<String> 
         (0..header.channels)
             .map(|i| format!("{name}_{i}"))
             .collect()
-    }
-}
-
-/// Name of the time column in the CSV format for the time unit
-fn time_column_name(unit: TimeUnit, zone: TimeZone) -> Option<&'static str> {
-    match (unit, zone.is_absolute()) {
-        (TimeUnit::Seconds(0), true) => Some("time_s"),
-        (TimeUnit::Seconds(3), true) => Some("time_ms"),
-        (TimeUnit::Seconds(6), true) => Some("time_us"),
-        (TimeUnit::Seconds(9), true) => Some("time_ns"),
-        (TimeUnit::Seconds(0), false) => Some("time_n"),
-        _ => None,
     }
 }
 
@@ -316,9 +302,20 @@ mod tests {
 
     #[test]
     fn decimals_are_normalized() {
-        let csv = "time_n,value\n0,1.5\n1,2.25\n2,3\n";
-        let expected = "time_n,value\n0,1.50\n1,2.25\n2,3.00\n";
+        let csv = "time_rel_s,value\n0,1.5\n1,2.25\n2,3\n";
+        let expected = "time_rel_s,value\n0,1.50\n1,2.25\n2,3.00\n";
         assert_eq!(roundtrip(csv, Format::Auto, 1), expected);
+    }
+
+    #[test]
+    fn time_units() {
+        // e.g. uptime of a microcontroller without real-time clock
+        let csv = "time_rel_ms,value\n0,1\n1000,2\n2000,3\n";
+        assert_eq!(roundtrip(csv, Format::Auto, 1), csv);
+        let csv = "time_min,value\n28333333,1\n28333334,2\n";
+        assert_eq!(roundtrip(csv, Format::Auto, 1), csv);
+        let csv = "time_rel_d,value\n0,1\n1,2\n";
+        assert_eq!(roundtrip(csv, Format::Auto, 1), csv);
     }
 
     #[test]

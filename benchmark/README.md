@@ -39,7 +39,7 @@ The tables with all results (incl. block sizes and vectors vs. separate time ser
     1700000000,23.1,45
     1700000600,23.2,
 
-- First line: column names. The first column contains the timestamps as integers, with the unit given by its name: `time_s`, `time_ms`, `time_us`, `time_ns` (absolute time since the Unix epoch) or `time_n` (relative sample number).
+- First line: column names. The first column contains the timestamps as integers, with the unit given by its name: `time_<unit>` for absolute time since the Unix epoch (e.g. `time_s`, `time_ms`) or `time_rel_<unit>` for relative time since the beginning of the measurement (e.g. `time_rel_s`, `time_rel_ms`). Supported units: `s`, `ms`, `us`, `ns`, `min`, `h`, `d`, `week`, `month`, `year` (calendar units as the index of the period, as defined in the LiTS specification). Datasets without timestamps use `time_rel_s` with the sample number.
 - Other columns: decimal numbers. Empty cells are missing values.
 - Each value column is stored as a separate time series. If the file contains the comment line `# vector` (before the column names), all value columns are stored as one vector instead. This is only intended for similar data with the same quantity and unit (e.g. the axes of an accelerometer).
 - Time series are periodic (fixed sampling interval, possibly with gaps), unless the file contains the comment line `# irregular`.
