@@ -292,6 +292,16 @@ pub fn format_decimal(v: i64, exp: i8) -> String {
     format!("{sign}{int}.{frac}")
 }
 
+/// Value format for decimal numbers with the given number of decimal places (scaled integer,
+/// or i64 without decimal places)
+pub fn int_format(decimals: u32) -> ValueFormat {
+    if decimals == 0 {
+        ValueFormat::SInt(8)
+    } else {
+        ValueFormat::IntBase10(-(decimals as i8))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -379,15 +389,5 @@ mod tests {
         assert_eq!(format_decimal(-5, -2), "-0.05");
         assert_eq!(format_decimal(7, 2), "700");
         assert_eq!(format_decimal(0, 3), "0");
-    }
-}
-
-/// Value format for decimal numbers with the given number of decimal places (scaled integer,
-/// or i64 without decimal places)
-pub fn int_format(decimals: u32) -> ValueFormat {
-    if decimals == 0 {
-        ValueFormat::SInt(8)
-    } else {
-        ValueFormat::IntBase10(-(decimals as i8))
     }
 }
