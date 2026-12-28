@@ -22,9 +22,9 @@ file, otherwise each column is stored in a separate file `<out>-<column>.lits`.
 
 `decode` converts one or more LiTS files into CSV (joined by timestamp), written to stdout by
 default. Inputs without magic bytes are read as plain data (blocks separated by 0x00, e.g. the
-payload of a network message). Files of a series with the same name (e.g. consecutive messages)
-continue the series in the same columns, unless `--separate` is given to add new columns for each
-file. Duplicate column names get a suffix `_2`, `_3`, etc.";
+payload of a network message). Files of a series with the same name and unit (e.g. consecutive
+messages) continue the series in the same columns, unless `--separate` is given to add new columns
+for each file. Duplicate column names get a suffix `_2`, `_3`, etc.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
