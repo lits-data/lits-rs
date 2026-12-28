@@ -246,7 +246,12 @@ fn test_vectors() -> Vec<TestVector> {
                 let value = match rng.range(20) {
                     0 => Value::Missing,
                     1..=4 => Value::Double(1.5),
-                    _ => Value::Double((i as f64 / 10.0).sin() * 1e3),
+                    _ => {
+                        // only basic arithmetic, as the last digit of functions like sin()
+                        // depends on the platform
+                        let x = i as f64 / 10.0;
+                        Value::Double(x * (30.0 - x) / 7.0)
+                    }
                 };
                 (1000 * i, vec![value])
             })
