@@ -142,14 +142,16 @@ pub struct Decoded {
 /// are in the order of their first appearance in the files. If a timestamp occurs several
 /// times in a file (e.g. because the clock went backwards), the n-th occurrences are joined.
 ///
-/// A file whose series has the same column names as an earlier file continues that series in
-/// the same columns (e.g. consecutive messages with one block each), unless `separate` is set.
+/// A file whose series has the same column names and unit as an earlier file continues that
+/// series in the same columns (e.g. consecutive messages with one block each), unless `separate`
+/// is set. A series with a unit doesn't continue a series without unit and vice versa.
 /// Series without a name are named by file and therefore never continued. Column names which
 /// already exist get a suffix `_2`, `_3`, etc.
 pub fn decode(files: &[Vec<u8>], separate: bool) -> Result<Decoded, String> {
     let mut columns: Vec<String> = Vec::new();
-    // column names, offset and timestamp occurrences of each series in the output
-    let mut series: Vec<(Vec<String>, usize, HashMap<u64, usize>)> = Vec::new();
+    // column names with unit, offset and timestamp occurrences of each series in the output
+    type SeriesKey = (Vec<String>, Option<String>);
+    let mut series: Vec<(SeriesKey, usize, HashMap<u64, usize>)> = Vec::new();
     let mut rows: Vec<(u64, Vec<String>)> = Vec::new();
     // row index for timestamp and its number of occurrences before
     let mut index: HashMap<(u64, usize), usize> = HashMap::new();
@@ -170,9 +172,12 @@ pub fn decode(files: &[Vec<u8>], separate: bool) -> Result<Decoded, String> {
         let header = &first.block.header;
         let names = channel_names(header, n);
         vector |= names.len() > 1;
-        let existing = series.iter().position(|(s, ..)| !separate && *s == names);
+        let unit = header.metadata_str(ext::UNIT).map(str::to_string);
+        let key = (names, unit);
+        let existing = series.iter().position(|(k, ..)| !separate && *k == key);
         let s = existing.unwrap_or_else(|| {
-            series.push((names.clone(), columns.len(), HashMap::new()));
+            let names = key.0.clone();
+            series.push((key, columns.len(), HashMap::new()));
             for name in names {
                 let unique = unique_name(&columns, name);
                 columns.push(unique);
@@ -377,6 +382,38 @@ mod tests {
         let m3 = files("time_s,temp\n20,21\n");
         let all = [m1[0].clone(), m3[0].clone()];
         let expected = "time_s,temp\n10,20.5\n20,20.6\n20,21\n";
+        assert_eq!(decode(&all, false).unwrap().csv, expected);
+    }
+
+    #[test]
+    fn append_only_same_unit() {
+        let file = |time: u64, value: i64, unit: Option<&str>| {
+            let mut config = Config::new(
+                lits_codec::TimeUnit::Seconds(0),
+                lits_codec::TimeZone::Unknown,
+                ValueFormat::IntBase10(-1),
+            )
+            .with_metadata(ext::NAME, "temp");
+            if let Some(unit) = unit {
+                config = config.with_metadata(ext::UNIT, unit);
+            }
+            let mut writer = Writer::new(config, 256).unwrap();
+            writer.push(time, &[Value::Int(value)]).unwrap();
+            write_file(&writer.finish())
+        };
+        let all = [
+            file(10, 215, Some("Cel")),
+            file(20, 2950, Some("K")),
+            file(30, 216, Some("Cel")),
+            file(40, 217, None),
+            file(50, 2951, Some("K")),
+        ];
+        let expected = "time_s,temp,temp_2,temp_3\n\
+                        10,21.5,,\n\
+                        20,,295.0,\n\
+                        30,21.6,,\n\
+                        40,,,21.7\n\
+                        50,,295.1,\n";
         assert_eq!(decode(&all, false).unwrap().csv, expected);
     }
 
