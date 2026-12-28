@@ -142,6 +142,7 @@ pub struct BlockEncoder {
     channels: Vec<Channel>,
     strings: Vec<Vec<u8>>,
     rle: u64,
+    packing: bool,
     queue: VecDeque<Slot>,
 }
 
@@ -172,8 +173,16 @@ impl BlockEncoder {
             channels: vec![Channel::default(); config.channels],
             strings: Vec::new(),
             rle: 0,
+            packing: true,
             queue: VecDeque::new(),
         })
+    }
+
+    /// Enables or disables bit-packed groups (enabled by default), has to be called before the
+    /// first sample is added
+    pub fn packing(mut self, packing: bool) -> BlockEncoder {
+        self.packing = packing;
+        self
     }
 
     /// Adds a sample with timestamp `time` (in the unit of the series) and one value per channel.
@@ -331,7 +340,7 @@ impl BlockEncoder {
             // a group can only start with a timestamp change and can't contain missing values
             self.flush_queue();
         }
-        if slot.delta.is_none() {
+        if slot.delta.is_none() || !self.packing {
             self.write_single(slot);
             return;
         }
@@ -591,6 +600,7 @@ pub struct Writer {
     config: Config,
     max_block_size: usize,
     repeat_metadata: bool,
+    packing: bool,
     current: BlockEncoder,
     blocks: Vec<Vec<u8>>,
     last_time: Option<u64>,
@@ -608,6 +618,7 @@ impl Writer {
             config,
             max_block_size,
             repeat_metadata: false,
+            packing: true,
             current,
             blocks: Vec::new(),
             last_time: None,
@@ -617,6 +628,15 @@ impl Writer {
     /// Store the metadata in every block instead of the first block only
     pub fn repeat_metadata(mut self, repeat: bool) -> Writer {
         self.repeat_metadata = repeat;
+        self
+    }
+
+    /// Enables or disables bit-packed groups (enabled by default), has to be called before the
+    /// first sample is added. Without packing, noisy integers need more space, but the output
+    /// is the same as that of simple encoders which don't support packing.
+    pub fn packing(mut self, packing: bool) -> Writer {
+        self.packing = packing;
+        self.current = self.current.packing(packing);
         self
     }
 
@@ -661,7 +681,7 @@ impl Writer {
     }
 
     fn finish_block(&mut self) -> Result<()> {
-        let next = BlockEncoder::new(&self.config, self.repeat_metadata)?;
+        let next = BlockEncoder::new(&self.config, self.repeat_metadata)?.packing(self.packing);
         if let Some(block) = mem::replace(&mut self.current, next).finish() {
             self.blocks.push(block);
         }
