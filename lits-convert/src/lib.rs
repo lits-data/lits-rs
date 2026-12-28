@@ -145,7 +145,9 @@ pub struct Decoded {
 /// A file whose series has the same column names and unit as an earlier file continues that
 /// series in the same columns (e.g. consecutive messages with one block each), unless `separate`
 /// is set. A series with a unit doesn't continue a series without unit and vice versa.
-/// Series without a name are named by file and therefore never continued. Column names which
+/// Series without a name are named by file and therefore never continued.
+///
+/// The column names consist of the name and unit of the series (e.g. `temp_Cel`). Names which
 /// already exist get a suffix `_2`, `_3`, etc.
 pub fn decode(files: &[Vec<u8>], separate: bool) -> Result<Decoded, String> {
     let mut columns: Vec<String> = Vec::new();
@@ -176,12 +178,12 @@ pub fn decode(files: &[Vec<u8>], separate: bool) -> Result<Decoded, String> {
         let key = (names, unit);
         let existing = series.iter().position(|(k, ..)| !separate && *k == key);
         let s = existing.unwrap_or_else(|| {
-            let names = key.0.clone();
-            series.push((key, columns.len(), HashMap::new()));
-            for name in names {
-                let unique = unique_name(&columns, name);
+            let offset = columns.len();
+            for name in &key.0 {
+                let unique = unique_name(&columns, column_name(name, key.1.as_deref()));
                 columns.push(unique);
             }
+            series.push((key, offset, HashMap::new()));
             series.len() - 1
         });
         let (_, offset, occurrences) = &mut series[s];
@@ -256,6 +258,17 @@ fn read_input(data: &[u8]) -> lits_codec::Result<FileContents> {
         blocks,
         skipped_bytes: 0,
     })
+}
+
+/// Column name with the unit as suffix (if available), e.g. `temp_Cel`
+fn column_name(name: &str, unit: Option<&str>) -> String {
+    match unit {
+        // the unit can be an arbitrary string, but must not break the CSV header
+        Some(unit) if !unit.is_empty() => {
+            format!("{name}_{}", unit.replace([',', '\n', '\r'], "_"))
+        }
+        _ => name.to_string(),
+    }
 }
 
 /// Name which doesn't exist in `columns` yet, by adding a suffix `_2`, `_3`, etc. if necessary
@@ -408,13 +421,42 @@ mod tests {
             file(40, 217, None),
             file(50, 2951, Some("K")),
         ];
-        let expected = "time_s,temp,temp_2,temp_3\n\
+        let expected = "time_s,temp_Cel,temp_K,temp\n\
                         10,21.5,,\n\
                         20,,295.0,\n\
                         30,21.6,,\n\
                         40,,,21.7\n\
                         50,,295.1,\n";
         assert_eq!(decode(&all, false).unwrap().csv, expected);
+    }
+
+    #[test]
+    fn unit_suffix() {
+        assert_eq!(column_name("temp", Some("Cel")), "temp_Cel");
+        assert_eq!(column_name("temp", Some("")), "temp");
+        assert_eq!(column_name("temp", None), "temp");
+        assert_eq!(column_name("x", Some("a,b\nc")), "x_a_b_c");
+
+        // the unit applies to all channels of a vector
+        let config = Config::new(
+            lits_codec::TimeUnit::Seconds(0),
+            lits_codec::TimeZone::Unknown,
+            ValueFormat::SInt(8),
+        )
+        .with_channels(2)
+        .with_metadata(ext::CHANNEL_NAMES, "x,y")
+        .with_metadata(ext::UNIT, "m/s2");
+        let mut writer = Writer::new(config, 256).unwrap();
+        writer.push(10, &[Value::Int(1), Value::Int(2)]).unwrap();
+        let file = write_file(&writer.finish());
+        // same name and unit, but separate columns
+        let decoded = decode(&[file.clone(), file.clone()], true).unwrap();
+        assert_eq!(
+            decoded.csv,
+            "time_s,x_m/s2,y_m/s2,x_m/s2_2,y_m/s2_2\n10,1,2,1,2\n"
+        );
+        let csv = decode(&[file], false).unwrap().csv;
+        assert_eq!(csv, "# vector\ntime_s,x_m/s2,y_m/s2\n10,1,2\n");
     }
 
     #[test]
