@@ -141,8 +141,15 @@ pub struct Decoded {
 /// timestamps (missing values for timestamps which only exist in some of the series). The rows
 /// are in the order of their first appearance in the files. If a timestamp occurs several
 /// times in a file (e.g. because the clock went backwards), the n-th occurrences are joined.
-pub fn decode(files: &[Vec<u8>]) -> Result<Decoded, String> {
+///
+/// A file whose series has the same column names as an earlier file continues that series in
+/// the same columns (e.g. consecutive messages with one block each), unless `separate` is set.
+/// Series without a name are named by file and therefore never continued. Column names which
+/// already exist get a suffix `_2`, `_3`, etc.
+pub fn decode(files: &[Vec<u8>], separate: bool) -> Result<Decoded, String> {
     let mut columns: Vec<String> = Vec::new();
+    // column names, offset and timestamp occurrences of each series in the output
+    let mut series: Vec<(Vec<String>, usize, HashMap<u64, usize>)> = Vec::new();
     let mut rows: Vec<(u64, Vec<String>)> = Vec::new();
     // row index for timestamp and its number of occurrences before
     let mut index: HashMap<(u64, usize), usize> = HashMap::new();
@@ -163,9 +170,17 @@ pub fn decode(files: &[Vec<u8>]) -> Result<Decoded, String> {
         let header = &first.block.header;
         let names = channel_names(header, n);
         vector |= names.len() > 1;
-        let offset = columns.len();
-        columns.extend(names);
-        let mut occurrences: HashMap<u64, usize> = HashMap::new();
+        let existing = series.iter().position(|(s, ..)| !separate && *s == names);
+        let s = existing.unwrap_or_else(|| {
+            series.push((names.clone(), columns.len(), HashMap::new()));
+            for name in names {
+                let unique = unique_name(&columns, name);
+                columns.push(unique);
+            }
+            series.len() - 1
+        });
+        let (_, offset, occurrences) = &mut series[s];
+        let offset = *offset;
 
         for file_block in &contents.blocks {
             decoded.unverified_blocks += !file_block.verified as usize;
@@ -184,9 +199,12 @@ pub fn decode(files: &[Vec<u8>]) -> Result<Decoded, String> {
                     rows.len() - 1
                 });
                 let row = &mut rows[i].1;
-                row.resize(offset, String::new());
-                for v in &sample.values {
-                    row.push(format_value(v, header.value_format)?);
+                let end = offset + sample.values.len();
+                if row.len() < end {
+                    row.resize(end, String::new());
+                }
+                for (cell, v) in row[offset..end].iter_mut().zip(&sample.values) {
+                    *cell = format_value(v, header.value_format)?;
                 }
             }
         }
@@ -195,7 +213,7 @@ pub fn decode(files: &[Vec<u8>]) -> Result<Decoded, String> {
     let Some(time_column) = time_column else {
         return Err("no samples found".into());
     };
-    if vector && files.len() == 1 {
+    if vector && series.len() == 1 {
         decoded.csv.push_str("# vector\n");
     }
     decoded.csv.push_str(&time_column);
@@ -233,6 +251,17 @@ fn read_input(data: &[u8]) -> lits_codec::Result<FileContents> {
         blocks,
         skipped_bytes: 0,
     })
+}
+
+/// Name which doesn't exist in `columns` yet, by adding a suffix `_2`, `_3`, etc. if necessary
+fn unique_name(columns: &[String], name: String) -> String {
+    if !columns.contains(&name) {
+        return name;
+    }
+    (2..)
+        .map(|i| format!("{name}_{i}"))
+        .find(|n| !columns.contains(n))
+        .unwrap()
 }
 
 /// Column names of a time series from its metadata
@@ -311,10 +340,55 @@ mod tests {
         let outputs = encode(&ds, format, 256).unwrap();
         assert_eq!(outputs.len(), expected_files);
         let files: Vec<Vec<u8>> = outputs.into_iter().map(|o| o.file).collect();
-        let decoded = decode(&files).unwrap();
+        let decoded = decode(&files, false).unwrap();
         assert_eq!(decoded.unverified_blocks, 0);
         assert_eq!(decoded.skipped_bytes, 0);
         decoded.csv
+    }
+
+    fn files(csv: &str) -> Vec<Vec<u8>> {
+        let ds = Dataset::parse("test", csv, usize::MAX).unwrap();
+        let outputs = encode(&ds, Format::Auto, 256).unwrap();
+        outputs.into_iter().map(|o| o.file).collect()
+    }
+
+    #[test]
+    fn append() {
+        // consecutive messages of two series, one block per file
+        let m1 = files("time_s,temp,hum\n10,20.5,40\n20,20.6,41\n");
+        let m2 = files("time_s,temp,hum\n30,20.7,42\n");
+        let all = [m1[0].clone(), m1[1].clone(), m2[0].clone(), m2[1].clone()];
+        let expected = "time_s,temp,hum\n10,20.5,40\n20,20.6,41\n30,20.7,42\n";
+        assert_eq!(decode(&all, false).unwrap().csv, expected);
+        // only a single series in a later file
+        let all = [m1[0].clone(), m1[1].clone(), m2[0].clone()];
+        let expected = "time_s,temp,hum\n10,20.5,40\n20,20.6,41\n30,20.7,\n";
+        assert_eq!(decode(&all, false).unwrap().csv, expected);
+        // separate series, each file gets its own columns with unique names
+        let all = [m1[0].clone(), m2[0].clone(), m2[0].clone()];
+        let expected = "time_s,temp,temp_2,temp_3\n10,20.5,,\n20,20.6,,\n30,,20.7,20.7\n";
+        assert_eq!(decode(&all, true).unwrap().csv, expected);
+        // a different series with the same name as a column of a vector
+        let v = files("# vector\ntime_s,temp,hum\n10,1,2\n");
+        let all = [v[0].clone(), m1[0].clone()];
+        let expected = "time_s,temp,hum,temp_2\n10,1,2,20.5\n20,,,20.6\n";
+        assert_eq!(decode(&all, false).unwrap().csv, expected);
+        // a repeated timestamp in a later message is a new row
+        let m3 = files("time_s,temp\n20,21\n");
+        let all = [m1[0].clone(), m3[0].clone()];
+        let expected = "time_s,temp\n10,20.5\n20,20.6\n20,21\n";
+        assert_eq!(decode(&all, false).unwrap().csv, expected);
+    }
+
+    #[test]
+    fn append_vector() {
+        let m1 = files("# vector\ntime_ms,x,y\n0,1,2\n");
+        let m2 = files("# vector\ntime_ms,x,y\n10,3,4\n");
+        let expected = "# vector\ntime_ms,x,y\n0,1,2\n10,3,4\n";
+        assert_eq!(
+            decode(&[m1[0].clone(), m2[0].clone()], false).unwrap().csv,
+            expected
+        );
     }
 
     #[test]
@@ -360,12 +434,16 @@ mod tests {
         assert_eq!(read_file(&file).unwrap().blocks.len(), 1);
         // strip magic bytes, end of block marker and CRC
         let message = &file[MAGIC.len()..file.len() - 5];
-        let decoded = decode(&[message.to_vec()]).unwrap();
+        let decoded = decode(&[message.to_vec()], false).unwrap();
         assert_eq!(decoded.csv, "time_s,value\n10,1.50\n20,-0.25\n30,\n");
         assert_eq!(decoded.unverified_blocks, 0);
         // two blocks separated by 0x00
         let two = lits_codec::write_message(&[message, message]);
-        let decoded = decode(&[two]).unwrap();
+        let decoded = decode(&[two], false).unwrap();
+        assert_eq!(decoded.csv.lines().count(), 7);
+        // two messages of the same series continue it in the same column
+        let decoded = decode(&[message.to_vec(), message.to_vec()], false).unwrap();
+        assert_eq!(decoded.csv.lines().next(), Some("time_s,value"));
         assert_eq!(decoded.csv.lines().count(), 7);
     }
 

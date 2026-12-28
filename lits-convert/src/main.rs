@@ -12,7 +12,7 @@ const USAGE: &str = "\
 Usage:
   lits-convert encode <in.csv> <out.lits> [--float | --double | --exp10 <n> | --exp2 <n>]
                       [--block-size <bytes>]
-  lits-convert decode <in.lits> ... [-o <out.csv>]
+  lits-convert decode <in.lits> ... [--separate] [-o <out.csv>]
 
 `encode` converts a CSV file (see benchmark/README.md for the format) into LiTS. Values are
 stored as scaled integers with the number of decimal places of the CSV values (rounded to 15
@@ -22,7 +22,9 @@ file, otherwise each column is stored in a separate file `<out>-<column>.lits`.
 
 `decode` converts one or more LiTS files into CSV (joined by timestamp), written to stdout by
 default. Inputs without magic bytes are read as plain data (blocks separated by 0x00, e.g. the
-payload of a network message).";
+payload of a network message). Files of a series with the same name (e.g. consecutive messages)
+continue the series in the same columns, unless `--separate` is given to add new columns for each
+file. Duplicate column names get a suffix `_2`, `_3`, etc.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -96,10 +98,13 @@ fn run_encode(input: &str, output: &str, options: &[String]) -> Result<(), Strin
 fn run_decode(args: &[String]) -> Result<(), String> {
     let mut inputs = Vec::new();
     let mut output = None;
+    let mut separate = false;
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         if arg == "-o" {
             output = Some(it.next().ok_or(USAGE)?);
+        } else if arg == "--separate" {
+            separate = true;
         } else {
             inputs.push(arg);
         }
@@ -108,7 +113,7 @@ fn run_decode(args: &[String]) -> Result<(), String> {
         .iter()
         .map(|path| fs::read(path).map_err(|e| format!("{path}: {e}")))
         .collect::<Result<Vec<_>, _>>()?;
-    let decoded = decode(&files)?;
+    let decoded = decode(&files, separate)?;
     match output {
         Some(path) => fs::write(path, &decoded.csv).map_err(|e| format!("{path}: {e}"))?,
         None => match io::stdout().write_all(decoded.csv.as_bytes()) {

@@ -19,11 +19,11 @@ Build and run the tests:
 ## lits-convert
 
     lits-convert encode <in.csv> <out.lits> [--float | --double | --exp10 <n> | --exp2 <n>] [--block-size <bytes>]
-    lits-convert decode <in.lits> ... [-o <out.csv>]
+    lits-convert decode <in.lits> ... [--separate] [-o <out.csv>]
 
 The CSV files contain integer timestamps in the first column and decimal numbers in the other columns (format described in [benchmark/README.md](benchmark/README.md#common-csv-format)). By default, the values are stored as scaled integers with the number of decimal places of the CSV values. As a LiTS file contains a single time series, each column is stored in a separate file `<out>-<column>.lits`, unless the CSV file is marked as vector (`# vector`) or contains a single value column. The column names are stored as metadata.
 
-`decode` converts one or more LiTS files back to CSV, joining the time series by their timestamps.
+`decode` converts one or more LiTS files back to CSV, joining the time series by their timestamps. Files containing the same series (same name), e.g. consecutive network messages, continue that series in the same columns. With `--separate`, each file adds new columns instead. Duplicate column names get a suffix `_2`, `_3`, etc.
 
 Example:
 
